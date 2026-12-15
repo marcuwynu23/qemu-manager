@@ -1,268 +1,127 @@
-# QEMU Manager — Project Architecture & Development Guidelines
+# QEMU Manager — Agent & Development Guidelines
 
-## 1. Project Overview
+## Project Overview
 
-QEMU Manager is a lightweight, standalone QEMU virtualization management application for Microsoft Windows, written primarily in Go.
+QEMU Manager is a lightweight, standalone QEMU virtualization management application for Microsoft Windows, written primarily in Go. It provides Proxmox VE-inspired VM management without requiring a dedicated hypervisor OS, Linux installation, or Proxmox infrastructure.
 
-The project aims to provide virtual machine management capabilities inspired by Proxmox VE without requiring a dedicated hypervisor operating system, Linux installation, or Proxmox VE infrastructure.
+QEMU Manager is a management layer around existing QEMU executables. It is **not** a replacement for QEMU and is **not** intended to become a Proxmox VE distribution.
 
-QEMU Manager is a management layer built around existing QEMU executables and supporting resources.
+### Primary objectives
 
-It is NOT a replacement for QEMU and is NOT intended to become a Proxmox VE distribution.
-
-### Primary Objectives
-
-- Provide a lightweight Windows desktop application for managing QEMU virtual machines.
+- Lightweight Windows desktop application for managing QEMU virtual machines.
 - Use existing QEMU Windows executables as the virtualization engine.
-- Manage virtual machines through a Go application backend.
-- Use QEMU Machine Protocol (QMP) for runtime VM management.
-- Use qemu-img for virtual disk operations.
-- Use MingleDB as the application's primary and exclusive database.
-- Package QEMU executables, libraries, firmware, and supporting resources with the application.
-- Support portable deployment without requiring a dedicated database server.
-- Provide an extensible architecture for future virtualization management features.
+- Manage VMs through a Go application backend.
+- Use QMP for runtime VM management and qemu-img for disk operations.
+- Use MingleDB as the primary and exclusive database.
+- Package QEMU executables, libraries, firmware, and resources with the app.
+- Support portable deployment without a dedicated database server.
+- Keep the architecture extensible for future features.
 
-## 2. Core Technology Stack
+## Core technology stack
 
-Component	Technology
-Programming language	Go
-Desktop framework	Wails
-Frontend	React + TypeScript
-Database	MingleDB
-Database repository	github.com/mingledb/gomingleDB
-Database format	.mgdb
-Virtualization engine	QEMU
-VM executable	qemu-system-x86_64.exe
-Disk management	qemu-img.exe
-VM communication	QEMU Machine Protocol (QMP)
-Configuration serialization	JSON / BSON as appropriate
-Application packaging	Windows portable application and installer
-Operating system	Windows 10 / Windows 11
+| Component | Technology |
+| --- | --- |
+| Language | Go |
+| Desktop framework | Wails |
+| Frontend | React + TypeScript |
+| Database | MingleDB (`github.com/mingledb/gomingleDB`), `.mgdb` format |
+| Virtualization engine | QEMU (`qemu-system-x86_64.exe`) |
+| Disk management | `qemu-img.exe` |
+| VM communication | QEMU Machine Protocol (QMP) |
+| Serialization | JSON / BSON as appropriate |
+| Packaging | Windows portable app and optional installer |
+| OS | Windows 10 / Windows 11 |
 
-### Database Requirement
+## Non-negotiable rules (read first)
 
-MingleDB MUST be used as the application's primary and exclusive database.
+- MingleDB is the **only** application database. Never introduce SQLite, PostgreSQL, MySQL, MongoDB, an external database service, or any alternative.
+- All persistent application metadata goes through repository/data-access interfaces. Business logic must not manipulate MingleDB directly.
+- The frontend must never execute QEMU processes or arbitrary commands. All virtualization operations go through the Go backend via Wails bindings.
+- Do not store virtual disk images, ISO files, or snapshot data inside MingleDB; store paths and metadata only.
+- Verify third-party APIs (especially MingleDB and QEMU) against their real source before relying on them. Do not invent methods or assume unsupported guarantees.
+- Prefer a working, reliable implementation over many incomplete features. Build incrementally, phase by phase.
+- Test changes before considering work complete.
 
-Repository:
-```
-https://github.com/mingledb/gomingleDB
-```
+## Architecture
 
-Do not introduce SQLite, PostgreSQL, MySQL, MongoDB, or another database as an alternative application database.
+### Layers
 
-All persistent application metadata must use MingleDB.
+| Layer | Responsibility |
+| --- | --- |
+| Presentation | React frontend, Wails desktop integration, dashboards and management UI. |
+| Application | VM orchestration, storage/network/process/task/config management. |
+| Data access | MingleDB integration, repository interfaces, validation, initialization, backup/recovery. |
+| Infrastructure | QEMU executable/process management, QMP, Windows integration, filesystem. |
 
-## 3. Architectural Principles
+Business logic stays independent of Wails; database access stays behind repository interfaces; frontend and backend responsibilities stay separate.
 
-The application must follow a modular architecture with clear separation of responsibilities.
-
-Main architectural layers
-Presentation Layer
-React frontend.
-Wails desktop integration.
-Dashboard and management interfaces.
-Application Layer
-VM orchestration.
-Storage management.
-Network management.
-Process management.
-Task execution.
-Configuration management.
-Data Access Layer
-MingleDB integration.
-Repository interfaces.
-Data validation.
-Database initialization.
-Database backup and recovery.
-Infrastructure Layer
-QEMU executable management.
-QEMU process management.
-QMP communication.
-Windows operating system integration.
-Filesystem management.
-Important architectural rule
-
-Business logic MUST NOT directly manipulate MingleDB.
-
-All database operations must pass through dedicated repository or data-access interfaces.
-
-Likewise, frontend components must not directly execute QEMU processes.
-
-All virtualization operations must be handled by the Go backend.
-
-4. Project Directory Structure
-
-Use the following directory structure as the initial project organization:
+### Directory structure
 
 ```text
 qemu-manager/
-│
 ├── AGENTS.md
-├── go.mod
-├── go.sum
+├── go.mod / go.sum
 ├── main.go
-│
 ├── internal/
-│   ├── app/
-│   │   ├── app.go
-│   │   └── lifecycle.go
-│   │
-│   ├── database/
-│   │   ├── database.go
-│   │   ├── initialization.go
-│   │   ├── migration.go
-│   │   └── backup.go
-│   │
-│   ├── repository/
-│   │   ├── vm_repository.go
-│   │   ├── storage_repository.go
-│   │   ├── network_repository.go
-│   │   ├── task_repository.go
-│   │   ├── settings_repository.go
-│   │   └── audit_repository.go
-│   │
-│   ├── qemu/
-│   │   ├── executable.go
-│   │   ├── command.go
-│   │   ├── process.go
-│   │   ├── qmp.go
-│   │   └── capabilities.go
-│   │
-│   ├── vm/
-│   │   ├── manager.go
-│   │   ├── create.go
-│   │   ├── config.go
-│   │   ├── lifecycle.go
-│   │   ├── monitor.go
-│   │   └── validation.go
-│   │
-│   ├── storage/
-│   │   ├── manager.go
-│   │   ├── disk.go
-│   │   ├── iso.go
-│   │   └── snapshot.go
-│   │
-│   ├── network/
-│   │   ├── manager.go
-│   │   └── configuration.go
-│   │
-│   ├── process/
-│   │   └── manager.go
-│   │
-│   ├── task/
-│   │   └── manager.go
-│   │
-│   └── platform/
-│       └── windows/
-│           ├── virtualization.go
-│           └── process.go
-│
-├── frontend/
-│   ├── src/
-│   ├── components/
-│   ├── pages/
-│   ├── layouts/
-│   └── services/
-│
-├── resources/
-│   ├── icons/
-│   └── assets/
-│
-├── data/
-│   └── qemu-manager.mgdb
-│
-├── qemu/
-│   ├── bin/
-│   │   ├── qemu-system-x86_64.exe
-│   │   ├── qemu-img.exe
-│   │   ├── qemu-system-aarch64.exe
-│   │   ├── qemu-nbd.exe
-│   │   └── qemu-io.exe
-│   │
-│   ├── share/
-│   │   └── QEMU supporting resources
-│   │
-│   └── libraries/
-│       └── Required DLL dependencies
-│
-├── machines/
-│   └── VM-specific directories
-│
-├── storage/
-│   ├── disks/
-│   ├── iso/
-│   └── templates/
-│
-├── backups/
-├── logs/
-└── build/
+│   ├── app/            app.go, lifecycle.go
+│   ├── database/       database.go, initialization.go, migration.go, backup.go
+│   ├── repository/     vm, storage, network, task, settings, audit repositories
+│   ├── qemu/           executable.go, command.go, process.go, qmp.go, capabilities.go
+│   ├── vm/             manager.go, create.go, config.go, lifecycle.go, monitor.go, validation.go
+│   ├── storage/        manager.go, disk.go, iso.go, snapshot.go
+│   ├── network/        manager.go, configuration.go
+│   ├── process/        manager.go
+│   ├── task/           manager.go
+│   └── platform/windows/  virtualization.go, process.go
+├── frontend/           src/, components/, pages/, layouts/, services/
+├── resources/          icons/, assets/
+├── data/               qemu-manager.mgdb
+├── qemu/               bin/, share/, libraries/
+├── machines/           per-VM directories
+├── storage/            disks/, iso/, templates/
+├── backups/  logs/  build/
 ```
 
-This structure may evolve as implementation progresses, but responsibilities must remain separated.
+This structure may evolve, but responsibility separation must remain.
 
-5. MingleDB Integration
+## Database (MingleDB)
 
-MingleDB is a fundamental component of QEMU Manager.
+### Requirement
 
-Database repository:
+Initialize MingleDB at startup, store a single `.mgdb` file in the application data directory, and use a dedicated repository per collection. Provide centralized initialization, versioning/migrations, backup, and integrity verification, with explicit error handling. No UI component may access the database directly.
 
-```
-https://github.com/mingledb/gomingleDB
-```
+### Initialization API is unverified
 
-Requirements
-Initialize MingleDB during application startup.
-Store the database in the application's data directory.
-Use a single primary .mgdb database file initially.
-Provide a centralized database initialization package.
-Use dedicated repositories for each collection.
-Implement database versioning and migration support.
-Implement database backup and integrity verification.
-Handle database initialization and access errors.
-Avoid direct database operations from UI components.
-Database initialization
-
-The database should be initialized through a dedicated package.
-
-Example conceptual usage:
+The exact constructor, operations, and error handling **must be verified against the installed `gomingleDB` version** before any database code is written. The conceptual snippet below is illustrative only — do not treat it as a real API:
 
 ```go
-package database
-
-import (
-    "github.com/mingledb/gomingleDB"
-)
-
+// Illustrative only — verify against actual gomingleDB source.
 var DB *gomingleDB.MingleDB
-
 func Initialize(path string) error {
     DB = gomingleDB.New(path)
     return nil
 }
 ```
 
-The exact initialization and error-handling behavior must be verified against the actual MingleDB version.
+Do not assume constructor signatures, concurrency guarantees, or transactional behavior from this example.
 
-Do not assume that the constructor, database operations, or concurrency guarantees behave differently from their documented implementation.
+### Required collections
 
-Required collections
+| Collection | Responsibility |
+| --- | --- |
+| `vms` | VM configuration and metadata |
+| `storage` | Virtual storage definitions |
+| `networks` | Network configurations |
+| `isos` | ISO inventory |
+| `templates` | VM templates |
+| `snapshots` | Snapshot metadata |
+| `tasks` | Background task history |
+| `settings` | Application settings |
+| `users` | Local application accounts |
+| `audit_logs` | Management activity |
+| `migrations` | Schema version information |
 
-Create the following logical collections:
-
-Collection	Responsibility
-vms	VM configuration and metadata
-storage	Virtual storage definitions
-networks	Network configurations
-isos	ISO inventory
-templates	VM templates
-snapshots	Snapshot metadata
-tasks	Background task history
-settings	Application settings
-users	Local application accounts
-audit_logs	Management activity
-migrations	Database schema version information
-
-Example VM document
+Example VM document (logical schema only; adapt to MingleDB's actual BSON/query API):
 
 ```json
 {
@@ -271,14 +130,8 @@ Example VM document
   "status": "stopped",
   "architecture": "x86_64",
   "machine": "q35",
-  "cpu": {
-    "cores": 4,
-    "threads": 1,
-    "model": "host"
-  },
-  "memory": {
-    "size_mb": 8192
-  },
+  "cpu": { "cores": 4, "threads": 1, "model": "host" },
+  "memory": { "size_mb": 8192 },
   "firmware": "uefi",
   "disks": [],
   "network": [],
@@ -286,482 +139,95 @@ Example VM document
 }
 ```
 
-This document is an initial logical schema. Adapt serialization and field types to MingleDB's actual BSON and query API.
-
-Database design rules
-Do not store complete virtual disk images inside MingleDB.
-Do not store ISO files inside MingleDB.
-Store filesystem paths and metadata instead.
-Store snapshot metadata in MingleDB.
-Store actual snapshot data through QEMU-supported storage mechanisms.
-Store task execution history in MingleDB.
-Store VM hardware configuration in MingleDB.
-Database reliability
-
-Before enabling concurrent database operations, verify MingleDB's actual guarantees for:
-
-Concurrent readers.
-Concurrent writers.
-Atomic document updates.
-Transaction support.
-Crash recovery.
-File locking.
-Write durability.
-
-Until concurrency safety is established, serialize database writes through a centralized access layer.
-
-Do not claim transactional safety if the database does not provide it.
-
-6. QEMU Integration
-
-QEMU is the virtualization execution engine.
-
-QEMU Manager must use the existing Windows QEMU executables.
-
-Required executables
-```bash
-qemu-system-x86_64.exe
-qemu-img.exe
-qemu-system-aarch64.exe
-qemu-nbd.exe
-qemu-io.exe
-```
-Additional executables may be included when needed.
-
-Executable discovery
-
-The application must support:
-
-Automatically discovering QEMU relative to the application directory.
-Configuring an external QEMU directory.
-Checking whether required executables exist.
-Checking QEMU version and supported capabilities.
-Validating required DLLs and supporting resources.
-Reporting missing dependencies.
-Supporting resources
-
-Preserve the required QEMU directory structure, including:
+### Design and reliability rules
 
-share/
-libraries/
-Firmware.
-BIOS files.
-UEFI firmware.
-Device definitions.
-Required DLL dependencies.
+- Store paths and metadata; never store disk images, ISO files, or snapshot payloads in the database. Store snapshot metadata and task history there.
+- Before enabling concurrent access, verify MingleDB's real guarantees for concurrent readers/writers, atomic document updates, transactions, crash recovery, file locking, and write durability.
+- Until concurrency safety is proven, serialize database writes through a centralized access layer. Never claim transactional safety the database does not provide.
 
-Do not assume all QEMU Windows distributions use identical directory layouts.
+## QEMU integration
 
-The application must configure runtime paths according to the selected QEMU distribution.
+Use the existing Windows QEMU executables: `qemu-system-x86_64.exe`, `qemu-img.exe`, `qemu-system-aarch64.exe`, `qemu-nbd.exe`, `qemu-io.exe` (more may be added as needed).
 
-7. Virtual Machine Management
+Support executable discovery relative to the app directory, an externally configured QEMU directory, existence/version/capability checks, and DLL/resource validation with clear reporting of missing dependencies.
 
-Implement a centralized VM management module.
+Preserve the distribution's `share/`, `libraries/`, firmware, BIOS, UEFI, device definitions, and DLL layout. Do not assume all Windows QEMU distributions share an identical layout; configure runtime paths per selected distribution.
 
-Required features
-Create virtual machines.
-Delete virtual machines.
-Start virtual machines.
-Gracefully shut down virtual machines.
-Force-stop virtual machines.
-Restart virtual machines.
-Pause virtual machines.
-Resume virtual machines.
-Clone virtual machines.
-Edit VM hardware configuration.
-Monitor VM status.
-Track VM uptime.
-Manage VM startup behavior.
+## Virtual machine management
 
-Each VM must have its own configuration document and dedicated filesystem directory.
+Provide a centralized VM module with: create, delete, start, graceful shutdown, force stop, restart, pause, resume, clone, hardware editing, status monitoring, uptime tracking, and startup behavior.
 
-VM hardware configuration
+Each VM has its own configuration document and dedicated filesystem directory. Support CPU model/cores/threads, RAM, machine type, BIOS/UEFI, disks, optical drives, NICs, display, USB, serial devices, and boot order. Validate configuration before starting QEMU.
 
-Support:
+## QMP
 
-CPU model.
-CPU cores.
-CPU threads.
-RAM allocation.
-Machine type.
-BIOS and UEFI.
-Virtual disks.
-Optical drives.
-Network interfaces.
-Display configuration.
-USB devices.
-Serial devices.
-Boot order.
+QMP is the preferred runtime management mechanism, with an independent endpoint per VM. Implement initialization, connection handling, authentication where supported, command execution, event handling, recovery, status queries, graceful shutdown, pause/resume, and device management where supported. Prefer local named pipes or other local IPC on Windows; never expose endpoints to untrusted networks.
 
-Validate configurations before starting QEMU.
+## Disk management (qemu-img)
 
-8. QMP Integration
+Use `qemu-img.exe` for all disk operations: create, resize, convert, inspect, backing files/chains, snapshots where supported, and validation. Initially support QCOW2 and RAW. Never write custom virtual disk parsing when a QEMU utility exists.
 
-QEMU Machine Protocol is the preferred mechanism for managing running VM instances.
+## Networking
 
-Each VM should have an independent QMP management endpoint.
+Initial features: user-mode and NAT networking, port forwarding, virtual NIC configuration, device selection, and per-VM network configuration. Advanced features: bridged, host-only, and custom virtual networks. Detect Windows networking capabilities and dependencies before enabling advanced modes.
 
-Implement:
+## Storage management
 
-QMP initialization.
-Connection handling.
-Authentication where supported.
-Command execution.
-Event handling.
-Connection recovery.
-VM status queries.
-Graceful shutdown.
-Pause and resume.
-Device management where supported.
+Provide ISO and virtual disk inventory, storage definitions, disk attach/detach, allocation information, VM storage mapping, and image validation. Keep metadata in MingleDB and files on the Windows filesystem.
 
-Prefer local named pipes or another appropriate local IPC mechanism on Windows.
+## Task management
 
-Do not expose management endpoints to untrusted networks.
+Run long operations (VM/disk create, convert, resize, startup/shutdown, ISO scan, clone, backup) through a background task manager that never blocks the frontend. Each task has a unique ID, operation type, VM ID, status, progress where available, start/completion times, and error information. Persist history in MingleDB.
 
-9. Virtual Disk Management
+## Frontend (Wails + React + TypeScript)
 
-Use qemu-img.exe for virtual disk operations.
+This is a native Windows desktop application, not a web app: Wails embeds the React/TS UI into a single desktop binary. Do not add a web server, browser hosting, or any remote/web deployment target.
 
-Supported operations should include:
+Navigation: Dashboard, Virtual Machines, Storage, Networks, ISO Images, Templates, Tasks, Logs, Settings. Dashboard shows VM totals/status, storage, activity, recent tasks, and app status. VM views cover overview, hardware/storage/network configuration, console, snapshots, task history, and logs. Communicate with Go only through Wails bindings; never run QEMU commands from JavaScript.
 
-Create virtual disks.
-Resize virtual disks.
-Convert disk formats.
-Inspect disk metadata.
-Create backing files.
-Manage backing chains.
-Create snapshots where supported.
-Validate disk images.
+## Windows platform
 
-Initially support:
+Target Windows 10/11 as a regular desktop app: no dedicated hypervisor OS, Linux dependency, Proxmox dependency, or external database service. Support portable deployment and an optional installer. Handle Windows process lifecycle, filesystem paths, and shutdown cleanup correctly. Detect acceleration backends (WHPX, TCG) and select per host capability and QEMU build support; never assume hardware acceleration is available.
 
-QCOW2.
-RAW.
+## Security
 
-Additional formats can be added later.
+- Validate all user-provided VM configuration values, executable paths, and filesystem paths before destructive operations.
+- Build process arguments as structured values, never shell concatenation.
+- Protect QMP endpoints and avoid unnecessary local/remote management exposure.
+- Never store plaintext passwords; restrict access to application data.
+- Require confirmation for disk and VM deletion; keep audit records for important operations.
 
-Never implement custom virtual disk parsing when an appropriate QEMU utility is available.
+## Logging and monitoring
 
-10. Networking
+Use Go's structured logging. Record startup, database initialization, QEMU discovery, VM create/start/shutdown, QMP events, disk operations, task failures, configuration changes, and unexpected process termination. Write logs to the application logs directory with rotation and configurable retention.
 
-Implement a dedicated network management module.
+## Development roadmap
 
-Initial features:
+| Phase | Focus |
+| --- | --- |
+| 1 — Foundation | Go/Wails project, React+TS, MingleDB integration and initialization, repositories, QEMU discovery, logging. |
+| 2 — VM management | Config structures, create/persistence, command generation, start/shutdown, process tracking. |
+| 3 — QMP | Communication, connection lifecycle, status, graceful shutdown, pause/resume, event monitoring. |
+| 4 — Storage | qemu-img integration, disk create/resize/convert, ISO inventory, storage management. |
+| 5 — Frontend | Dashboard, VM list/creation wizard/config, tasks interface, settings. |
+| 6 — Networking & console | NAT, port forwarding, graphical/serial console. |
+| 7 — Advanced | Clone, templates, snapshots, backup/restore, monitoring, audit logging, migration/recovery. |
+| 8 — Packaging | Portable build, installer, QEMU dependency packaging, dependency validation, upgrades, Windows testing. |
 
-User-mode networking.
-NAT networking.
-Port forwarding.
-Virtual NIC configuration.
-Network device selection.
-Per-VM network configuration.
+## Coding standards
 
-Advanced features:
+Idiomatic Go; small focused packages; business logic independent of Wails; database access behind repository interfaces; `context.Context` for cancellable operations; explicit error handling; minimal global mutable state; no unnecessary dependencies; structured logging; unit tests for core logic and integration tests for QEMU/MingleDB; document exported symbols; separate frontend/backend responsibilities; no hardcoded executable paths or command configurations.
 
-Bridged networking.
-Host-only networking.
-Custom virtual network configurations.
+## AI agent rules
 
-Windows networking capabilities and dependencies must be detected before enabling advanced modes.
+1. Read this file before making changes and inspect existing source before creating new files.
+2. Inspect the real MingleDB and QEMU APIs; never invent methods or assume unsupported capabilities.
+3. Never replace MingleDB with another database or introduce an external database server.
+4. Keep QEMU integration out of the frontend; use QMP for runtime management and qemu-img for disks.
+5. Preserve the QEMU distribution's directory structure; do not assume Windows networking or acceleration capabilities.
+6. Avoid unnecessary architectural complexity; update documentation when architecture changes.
+7. Emphasize working, incremental functionality; test before declaring completion.
 
-11. Storage Management
+## Project vision
 
-The storage manager must provide:
-
-ISO inventory.
-Virtual disk inventory.
-Storage definitions.
-Disk attachment and detachment.
-Disk allocation information.
-VM storage mapping.
-Disk image validation.
-
-Keep storage metadata in MingleDB and actual storage files on the Windows filesystem.
-
-12. Task Management
-
-Long-running operations must be handled by a background task manager.
-
-Examples:
-
-VM creation.
-VM startup.
-VM shutdown.
-Disk creation.
-Disk conversion.
-Disk resizing.
-ISO scanning.
-VM cloning.
-Backup operations.
-
-Tasks should provide:
-
-Unique task ID.
-Operation type.
-Associated VM ID.
-Current status.
-Progress where available.
-Start time.
-Completion time.
-Error information.
-
-Persist task history in MingleDB.
-
-Do not block the frontend while background tasks execute.
-
-13. Frontend Requirements
-
-Use Wails with React and TypeScript.
-
-The interface should be inspired by modern virtualization management software while remaining lightweight and intuitive.
-
-Main navigation
-Dashboard.
-Virtual Machines.
-Storage.
-Networks.
-ISO Images.
-Templates.
-Tasks.
-Logs.
-Settings.
-Dashboard
-
-Display:
-
-Total VMs.
-Running VMs.
-Stopped VMs.
-Available storage.
-VM activity.
-Recent tasks.
-Application status.
-Virtual Machine interface
-
-Provide:
-
-VM overview.
-Hardware configuration.
-Storage configuration.
-Network configuration.
-Console.
-Snapshots.
-Task history.
-Logs.
-
-Frontend components must communicate with Go through Wails bindings.
-
-Never execute arbitrary QEMU commands directly from frontend JavaScript.
-
-14. Windows Platform Requirements
-
-QEMU Manager must run as a regular Windows desktop application.
-
-Target:
-
-Windows 10.
-Windows 11.
-
-Requirements:
-
-No dedicated hypervisor OS.
-No Linux dependency.
-No Proxmox VE dependency.
-No external database service.
-Portable application support.
-Optional Windows installer.
-Correct handling of Windows process lifecycle.
-Correct handling of filesystem paths.
-Proper shutdown and cleanup behavior.
-Hardware acceleration
-
-Detect available acceleration backends.
-
-Consider:
-
-WHPX.
-TCG.
-
-Select an appropriate backend based on host capabilities and QEMU build support.
-
-Do not assume hardware virtualization acceleration is available on every Windows system.
-
-15. Security Requirements
-Validate all user-provided VM configuration values.
-Avoid unsafe command-line construction.
-Use structured process arguments instead of shell concatenation.
-Validate executable paths.
-Protect QMP management endpoints.
-Avoid exposing local management services unnecessarily.
-Do not store plaintext passwords.
-Restrict access to application data.
-Validate filesystem paths before performing destructive operations.
-Require confirmation for disk deletion and VM deletion.
-Keep audit records for important management operations.
-16. Logging and Monitoring
-
-Use Go's structured logging facilities.
-
-Record:
-
-Application startup.
-Database initialization.
-QEMU executable discovery.
-VM creation.
-VM startup and shutdown.
-QMP connection events.
-Disk operations.
-Task failures.
-Configuration changes.
-Unexpected process termination.
-
-Logs should be written to the application's logs directory.
-
-Implement log rotation and configurable retention.
-
-17. Development Roadmap
-
-Development should proceed incrementally.
-
-Phase 1 — Foundation
-Initialize Go project.
-Configure Wails.
-Configure React and TypeScript.
-Integrate MingleDB.
-Create database initialization.
-Create repository interfaces.
-Implement QEMU executable discovery.
-Implement application logging.
-Phase 2 — VM Management
-Define VM configuration structures.
-Implement VM creation.
-Implement VM persistence.
-Implement QEMU command generation.
-Implement VM startup.
-Implement VM shutdown.
-Implement process tracking.
-Phase 3 — QMP
-Implement QMP communication.
-Implement connection lifecycle.
-Implement runtime VM status.
-Implement graceful shutdown.
-Implement pause and resume.
-Implement QMP event monitoring.
-Phase 4 — Storage
-Implement qemu-img integration.
-Create virtual disks.
-Resize virtual disks.
-Convert disk formats.
-Implement ISO inventory.
-Implement storage management.
-Phase 5 — Frontend
-Implement dashboard.
-Implement VM list.
-Implement VM creation wizard.
-Implement VM configuration interface.
-Implement task interface.
-Implement application settings.
-Phase 6 — Networking and Console
-Implement NAT networking.
-Implement port forwarding.
-Implement VM graphical console.
-Implement serial console.
-Implement network configuration.
-Phase 7 — Advanced Features
-VM cloning.
-Templates.
-Snapshots.
-Backup and restore.
-Resource monitoring.
-Audit logging.
-Database migration and recovery improvements.
-Phase 8 — Packaging
-Portable Windows build.
-Windows installer.
-QEMU dependency packaging.
-Runtime dependency validation.
-Application upgrade handling.
-Final Windows compatibility testing.
-18. MingleDB Development Opportunities
-
-QEMU Manager can also serve as a real-world application for evaluating and improving MingleDB.
-
-Potential MingleDB improvements include:
-
-Atomic document updates.
-Transaction support.
-Write-ahead logging.
-Crash recovery.
-Concurrent read support.
-Safe concurrent writes.
-Collection indexing.
-Efficient backup and restore.
-Database integrity verification.
-Schema migration support.
-
-These features must be developed and verified in MingleDB itself before QEMU Manager depends on them.
-
-Do not implement database-specific workarounds throughout the application when the capability belongs in MingleDB.
-
-19. Coding Standards
-
-All contributors and coding agents must follow these guidelines:
-
-Use idiomatic Go.
-Prefer small, focused packages.
-Keep business logic independent of Wails.
-Keep database access behind repository interfaces.
-Use context.Context for cancellable operations.
-Handle errors explicitly.
-Avoid global mutable state where practical.
-Avoid unnecessary dependencies.
-Use structured logging.
-Write unit tests for core logic.
-Write integration tests for QEMU and MingleDB.
-Document exported functions and types.
-Keep frontend and backend responsibilities separate.
-Avoid hardcoded executable paths.
-Avoid hardcoded QEMU command configurations.
-Verify third-party API behavior before relying on it.
-20. Important Development Rules for AI Coding Agents
-
-When working on this repository:
-
-Read this AGENTS.md file before making changes.
-Inspect the existing source code before creating new files.
-Inspect the actual MingleDB repository API before implementing database integration.
-Do not invent MingleDB methods or assume unsupported capabilities.
-Never replace MingleDB with SQLite.
-Never introduce an external database server.
-Keep QEMU integration independent of the frontend.
-Do not store virtual disk images inside the database.
-Use QMP for runtime VM management whenever appropriate.
-Use qemu-img for disk operations.
-Preserve the QEMU distribution's required directory structure.
-Do not assume Windows networking or hardware acceleration capabilities.
-Test changes before considering implementation complete.
-Avoid unnecessary architectural complexity.
-Update documentation when introducing architectural changes.
-Implementation priority
-
-Prefer a working, reliable implementation over a large collection of incomplete features.
-
-Do not implement all advanced features simultaneously.
-
-Build the application incrementally, ensuring that each phase is functional before proceeding to the next.
-
-21. Project Vision
-
-QEMU Manager is intended to become a lightweight Windows virtualization management platform.
-
-Its core philosophy is:
-
-QEMU provides virtualization.
-Go provides orchestration.
-MingleDB provides persistent application data.
-Wails provides desktop integration.
-React provides the user interface.
-Windows provides the host operating environment.
-
-The project must remain independent of Proxmox VE and must not require a dedicated hypervisor operating system.
-
-The long-term objective is to deliver a reliable, self-contained, extensible virtualization management application while using MingleDB as its native embedded database platform.
+QEMU provides virtualization, Go orchestration, MingleDB persistent data, Wails desktop integration, React UI, and Windows as the host. The goal is a reliable, self-contained, extensible virtualization management platform independent of Proxmox VE and dedicated hypervisor OSes, with MingleDB as its native embedded database.
