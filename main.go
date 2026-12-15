@@ -1,13 +1,324 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"os"
 	"runtime"
+	"strconv"
+	"strings"
 
 	"github.com/marcuwynu23/qemu-manager/internal/app"
+	"github.com/marcuwynu23/qemu-manager/internal/config"
+	"github.com/marcuwynu23/qemu-manager/internal/vm"
 	"github.com/tailscale/walk"
 	. "github.com/tailscale/walk/declarative"
+	"github.com/tailscale/win"
 )
+
+type vmListModel struct {
+	walk.ListModelBase
+	items []string
+}
+
+func (m *vmListModel) ItemCount() int { return len(m.items) }
+
+func (m *vmListModel) Value(index int) interface{} { return m.items[index] }
+
+func (m *vmListModel) SetItems(items []string) {
+	m.items = items
+	m.PublishItemsReset()
+}
+
+// assignMissingControlIDs gives every descendant window that still has
+// control ID 0 a fresh, unique ID.
+//
+// Walk assigns control IDs when a widget is created under a form, but
+// TabPage children are created while the page is still a detached popup,
+// so they keep ID 0. The parent container then routes every WM_COMMAND
+// notification through GetDlgItem(parent, 0), which resolves to the first
+// sibling with ID 0 — making every button in a row trigger the first one.
+//
+// IDs already in use are left untouched, so this is a no-op for windows
+// that were created normally.
+func assignMissingControlIDs(form walk.Form) {
+	root := form.Handle()
+	var hwnds []win.HWND
+	var collect func(hwnd win.HWND)
+	collect = func(hwnd win.HWND) {
+		for child := win.GetWindow(hwnd, win.GW_CHILD); child != 0; child = win.GetWindow(child, win.GW_HWNDNEXT) {
+			hwnds = append(hwnds, child)
+			collect(child)
+		}
+	}
+	collect(root)
+
+	used := make(map[int32]bool)
+	for _, hwnd := range hwnds {
+		if id := win.GetWindowLong(hwnd, win.GWL_ID); id != 0 {
+			used[id] = true
+		}
+	}
+	next := int32(10000)
+	debug := os.Getenv("QEMU_MANAGER_DEBUG_IDS") != ""
+	for _, hwnd := range hwnds {
+		if win.GetWindowLong(hwnd, win.GWL_ID) != 0 {
+			continue
+		}
+		for used[next] {
+			next++
+		}
+		win.SetWindowLong(hwnd, win.GWL_ID, next)
+		used[next] = true
+		if debug {
+			fmt.Printf("assigned control ID %d to hwnd=%d text=%q\n", next, hwnd, windowText(hwnd))
+		}
+		next++
+	}
+}
+
+func windowText(hwnd win.HWND) string {
+	buf := make([]uint16, 256)
+	n := win.GetWindowText(hwnd, &buf[0], int32(len(buf)))
+	if n < 0 {
+		n = 0
+	}
+	return win.UTF16PtrToString(&buf[0])[:n]
+}
+
+func browseFile(owner walk.Form, title, filter string, edit *walk.LineEdit) {
+	dlg := &walk.FileDialog{Title: title, Filter: filter, FilePath: edit.Text()}
+	accepted, err := dlg.ShowOpen(owner)
+	if err != nil {
+		walk.MsgBox(owner, "QEMU Manager", "File dialog failed: "+err.Error(), walk.MsgBoxIconError)
+		return
+	}
+	if accepted {
+		_ = edit.SetText(dlg.FilePath)
+	}
+}
+
+func browseFolder(owner walk.Form, title string, edit *walk.LineEdit) {
+	dlg := &walk.FileDialog{Title: title, FilePath: edit.Text(), InitialDirPath: edit.Text()}
+	accepted, err := dlg.ShowBrowseFolder(owner)
+	if err != nil {
+		walk.MsgBox(owner, "QEMU Manager", "Folder dialog failed: "+err.Error(), walk.MsgBoxIconError)
+		return
+	}
+	if accepted {
+		_ = edit.SetText(dlg.FilePath)
+	}
+}
+
+func showVMDialog(owner walk.Form, current vm.VM) (vm.VM, bool) {
+	title := "Add Virtual Machine"
+	if current.VMID != 0 {
+		title = fmt.Sprintf("VM %d settings", current.VMID)
+	}
+	var dlg *walk.Dialog
+	var nameEdit, isoEdit, diskEdit, diskSizeEdit, memoryEdit, cpusEdit *walk.LineEdit
+	var machineEdit, cpuEdit, accelEdit, nicModelEdit *walk.LineEdit
+	var uefiCheck *walk.CheckBox
+	var useISOCheck *walk.CheckBox
+	var isoBrowseBtn *walk.PushButton
+	var argsEdit, forwardsEdit, drivesEdit *walk.TextEdit
+	var okButton, cancelButton *walk.PushButton
+	accepted := false
+	result := current
+
+	read := func() (vm.VM, error) {
+		memory, err := strconv.Atoi(strings.TrimSpace(memoryEdit.Text()))
+		if err != nil {
+			return vm.VM{}, fmt.Errorf("memory must be a number")
+		}
+		cpus, err := strconv.Atoi(strings.TrimSpace(cpusEdit.Text()))
+		if err != nil {
+			return vm.VM{}, fmt.Errorf("CPU count must be a number")
+		}
+		diskSizeGB := 0
+		if sizeText := strings.TrimSpace(diskSizeEdit.Text()); sizeText != "" {
+			diskSizeGB, err = strconv.Atoi(sizeText)
+			if err != nil {
+				return vm.VM{}, fmt.Errorf("disk size must be a number of GB")
+			}
+		}
+		isoPath := ""
+		if useISOCheck.Checked() {
+			isoPath = strings.TrimSpace(isoEdit.Text())
+		}
+		var drives []vm.Drive
+		for _, line := range splitArgs(drivesEdit.Text()) {
+			parts := strings.Split(line, ";")
+			for i := range parts {
+				parts[i] = strings.TrimSpace(parts[i])
+			}
+			if len(parts) > 3 || parts[0] == "" {
+				return vm.VM{}, fmt.Errorf("extra drive %q: expected path;interface;format", line)
+			}
+			drive := vm.Drive{Path: parts[0]}
+			if len(parts) > 1 {
+				drive.Interface = parts[1]
+			}
+			if len(parts) > 2 {
+				drive.Format = parts[2]
+			}
+			drives = append(drives, drive)
+		}
+		forwards := splitArgs(forwardsEdit.Text())
+		var nics []vm.NIC
+		if model := strings.TrimSpace(nicModelEdit.Text()); model != "" || len(forwards) > 0 {
+			nics = []vm.NIC{{Model: model, HostForwards: forwards}}
+		}
+		return vm.VM{
+			VMID:        current.VMID,
+			Name:        strings.TrimSpace(nameEdit.Text()),
+			QEMUPath:    current.QEMUPath,
+			ISOPath:     isoPath,
+			DiskPath:    strings.TrimSpace(diskEdit.Text()),
+			DiskSizeGB:  diskSizeGB,
+			MemoryMB:    memory,
+			CPUs:        cpus,
+			Machine:     strings.TrimSpace(machineEdit.Text()),
+			CPUModel:    strings.TrimSpace(cpuEdit.Text()),
+			Accel:       strings.TrimSpace(accelEdit.Text()),
+			UEFI:        uefiCheck.Checked(),
+			ExtraDrives: drives,
+			NICs:        nics,
+			ExtraArgs:   splitArgs(argsEdit.Text()),
+		}, nil
+	}
+	onOK := func() {
+		machine, err := read()
+		if err != nil {
+			walk.MsgBox(dlg, "QEMU Manager", err.Error(), walk.MsgBoxIconError)
+			return
+		}
+		result = machine
+		accepted = true
+		dlg.Accept()
+	}
+
+	err := (Dialog{
+		AssignTo:      &dlg,
+		Title:         title,
+		MinSize:       Size{Width: 620, Height: 680},
+		DefaultButton: &okButton,
+		CancelButton:  &cancelButton,
+		Layout:        VBox{Margins: Margins{Left: 12, Top: 12, Right: 12, Bottom: 12}},
+		Children: []Widget{
+			Composite{
+				Layout: Grid{Columns: 2},
+				Children: []Widget{
+					Label{Text: "Name"},
+					LineEdit{AssignTo: &nameEdit},
+					Label{Text: "Use ISO image"},
+					CheckBox{
+						AssignTo: &useISOCheck,
+						Text:     "Attach boot ISO",
+						Checked:  current.ISOPath != "",
+						OnClicked: func() {
+							enabled := useISOCheck.Checked()
+							isoEdit.SetEnabled(enabled)
+							isoBrowseBtn.SetEnabled(enabled)
+						},
+					},
+					Label{Text: "Boot ISO (.iso)"},
+					Composite{
+						Layout: HBox{},
+						Children: []Widget{
+							LineEdit{AssignTo: &isoEdit, StretchFactor: 1},
+							PushButton{AssignTo: &isoBrowseBtn, Text: "Browse...", OnClicked: func() {
+								browseFile(dlg, "Select ISO image", "ISO images (*.iso)|*.iso|All files (*.*)|*.*", isoEdit)
+							}},
+						},
+					},
+					Label{Text: "Disk image (.img, .qcow2, .raw)"},
+					Composite{
+						Layout: HBox{},
+						Children: []Widget{
+							LineEdit{AssignTo: &diskEdit, StretchFactor: 1},
+							PushButton{Text: "Browse...", OnClicked: func() {
+								browseFile(dlg, "Select disk image", "Disk images (*.qcow2;*.img;*.raw)|*.qcow2;*.img;*.raw|All files (*.*)|*.*", diskEdit)
+							}},
+						},
+					},
+					Label{Text: "Storage size (GB)"},
+					LineEdit{AssignTo: &diskSizeEdit},
+					Label{Text: "Created as qcow2 on start if the disk file is missing. Leave Disk image empty to auto-create under the storage path.", ColumnSpan: 2},
+					Label{Text: "UEFI firmware"},
+					CheckBox{
+						AssignTo: &uefiCheck,
+						Text:     "Use UEFI (auto-detect edk2 in QEMU share folder)",
+						Checked:  current.UEFI || current.VMID == 0,
+					},
+					Label{Text: "Machine"},
+					LineEdit{AssignTo: &machineEdit},
+					Label{Text: "CPU model"},
+					LineEdit{AssignTo: &cpuEdit},
+					Label{Text: "Accelerator"},
+					LineEdit{AssignTo: &accelEdit},
+					Label{Text: "NIC model"},
+					LineEdit{AssignTo: &nicModelEdit},
+					Label{Text: "Port forwards, one per line (e.g. tcp:127.0.0.1:50000-:50000)", ColumnSpan: 2},
+					TextEdit{AssignTo: &forwardsEdit, ColumnSpan: 2, VScroll: true, MinSize: Size{Width: 100, Height: 60}},
+					Label{Text: "Extra drives, one per line: path;interface;format (e.g. D:\\data.qcow2;virtio;qcow2)", ColumnSpan: 2},
+					TextEdit{AssignTo: &drivesEdit, ColumnSpan: 2, VScroll: true, MinSize: Size{Width: 100, Height: 60}},
+					Label{Text: "Memory (MB)"},
+					LineEdit{AssignTo: &memoryEdit},
+					Label{Text: "CPU cores"},
+					LineEdit{AssignTo: &cpusEdit},
+					Label{Text: "Extra arguments (one per line)", ColumnSpan: 2},
+					TextEdit{AssignTo: &argsEdit, ColumnSpan: 2, VScroll: true, MinSize: Size{Width: 100, Height: 60}},
+				},
+			},
+			Composite{
+				Layout: HBox{},
+				Children: []Widget{
+					HSpacer{},
+					PushButton{AssignTo: &okButton, Text: "OK", OnClicked: onOK},
+					PushButton{AssignTo: &cancelButton, Text: "Cancel", OnClicked: func() { dlg.Cancel() }},
+				},
+			},
+		},
+	}).Create(owner)
+	if err != nil {
+		walk.MsgBox(owner, "QEMU Manager", "Failed to create dialog: "+err.Error(), walk.MsgBoxIconError)
+		return current, false
+	}
+	assignMissingControlIDs(dlg)
+
+	_ = nameEdit.SetText(current.Name)
+	_ = isoEdit.SetText(current.ISOPath)
+	isoEdit.SetEnabled(current.ISOPath != "")
+	isoBrowseBtn.SetEnabled(current.ISOPath != "")
+	_ = diskEdit.SetText(current.DiskPath)
+	_ = diskSizeEdit.SetText(strconv.Itoa(current.DiskSizeGB))
+	_ = machineEdit.SetText(current.Machine)
+	_ = cpuEdit.SetText(current.CPUModel)
+	_ = accelEdit.SetText(current.Accel)
+	if len(current.NICs) > 0 {
+		_ = nicModelEdit.SetText(current.NICs[0].Model)
+		_ = forwardsEdit.SetText(strings.Join(current.NICs[0].HostForwards, "\n"))
+	}
+	var driveLines []string
+	for _, drive := range current.ExtraDrives {
+		iface := drive.Interface
+		if iface == "" {
+			iface = "virtio"
+		}
+		line := drive.Path + ";" + iface
+		if drive.Format != "" {
+			line += ";" + drive.Format
+		}
+		driveLines = append(driveLines, line)
+	}
+	_ = drivesEdit.SetText(strings.Join(driveLines, "\n"))
+	_ = memoryEdit.SetText(strconv.Itoa(current.MemoryMB))
+	_ = cpusEdit.SetText(strconv.Itoa(current.CPUs))
+	_ = argsEdit.SetText(strings.Join(current.ExtraArgs, "\n"))
+	dlg.Run()
+	return result, accepted
+}
 
 func main() {
 	runtime.LockOSThread()
@@ -22,38 +333,270 @@ func main() {
 		walk.MsgBox(nil, "QEMU Manager", "Failed to initialize: "+err.Error(), walk.MsgBoxIconError)
 		return
 	}
+	if err := core.Start(context.Background()); err != nil {
+		walk.MsgBox(nil, "QEMU Manager", "Failed to start: "+err.Error(), walk.MsgBoxIconError)
+		return
+	}
 
 	var mw *walk.MainWindow
-	var dashboard *walk.TextEdit
+	var tabWidget *walk.TabWidget
+	var vmListBox *walk.ListBox
+	var vmStatusLabel *walk.Label
+	var vmCommandPreview *walk.TextEdit
+	var qemuPathEdit, storagePathEdit *walk.LineEdit
+	var settingsStatus, resolvedLabel *walk.Label
+
+	vmModel := &vmListModel{}
+	var machines []vm.VM
+	// notify shows an informational alert box. There is no status bar;
+	// user feedback is presented as dialogs.
+	notify := func(text string) {
+		walk.MsgBox(mw, "QEMU Manager", text, walk.MsgBoxIconInformation)
+	}
+
+	refreshVMs := func() {
+		list, err := core.VMs()
+		if err != nil {
+			_ = vmStatusLabel.SetText("Failed to load VMs: " + err.Error())
+			return
+		}
+		machines = list
+		items := make([]string, len(list))
+		for i, machine := range list {
+			items[i] = fmt.Sprintf("%3d  %s  |  %s  |  %d MB  |  %d CPU", machine.VMID, machine.Name, core.VMStatus(machine.VMID), machine.MemoryMB, machine.CPUs)
+		}
+		vmModel.SetItems(items)
+		_ = vmStatusLabel.SetText(fmt.Sprintf("%d VM(s)", len(list)))
+	}
+	selectedVM := func() (vm.VM, bool) {
+		index := vmListBox.CurrentIndex()
+		if index < 0 || index >= len(machines) {
+			walk.MsgBox(mw, "QEMU Manager", "Select a virtual machine first.", walk.MsgBoxIconInformation)
+			return vm.VM{}, false
+		}
+		return machines[index], true
+	}
+	addVM := func() {
+		machine, ok := showVMDialog(mw, vm.VM{Name: "New VM", MemoryMB: 2048, CPUs: 2, Machine: "q35", UEFI: true})
+		if !ok {
+			return
+		}
+		if _, err := core.SaveVM(machine); err != nil {
+			walk.MsgBox(mw, "QEMU Manager", "Failed to add VM: "+err.Error(), walk.MsgBoxIconError)
+			notify("Add failed")
+			return
+		}
+		refreshVMs()
+		_ = vmListBox.SetCurrentIndex(len(machines) - 1)
+		notify(fmt.Sprintf("VM %d added", machine.VMID))
+	}
+	editVM := func() {
+		machine, ok := selectedVM()
+		if !ok {
+			return
+		}
+		updated, ok := showVMDialog(mw, machine)
+		if !ok {
+			notify("Edit cancelled")
+			return
+		}
+		if _, err := core.SaveVM(updated); err != nil {
+			walk.MsgBox(mw, "QEMU Manager", "Failed to save VM: "+err.Error(), walk.MsgBoxIconError)
+			return
+		}
+		refreshVMs()
+		notify(fmt.Sprintf("VM %d saved", updated.VMID))
+	}
+	deleteVM := func() {
+		machine, ok := selectedVM()
+		if !ok {
+			return
+		}
+		result := walk.MsgBox(mw, "QEMU Manager", fmt.Sprintf("Delete VM %d (%s)?", machine.VMID, machine.Name), walk.MsgBoxYesNo|walk.MsgBoxIconQuestion)
+		if result != walk.DlgCmdYes {
+			return
+		}
+		if err := core.DeleteVM(machine.VMID); err != nil {
+			walk.MsgBox(mw, "QEMU Manager", "Failed to delete VM: "+err.Error(), walk.MsgBoxIconError)
+			return
+		}
+		refreshVMs()
+		notify(fmt.Sprintf("VM %d deleted", machine.VMID))
+	}
+	startVM := func() {
+		machine, ok := selectedVM()
+		if !ok {
+			return
+		}
+		if err := core.StartVM(machine.VMID); err != nil {
+			walk.MsgBox(mw, "QEMU Manager", "Failed to start VM: "+err.Error(), walk.MsgBoxIconError)
+			return
+		}
+		refreshVMs()
+		notify(fmt.Sprintf("VM %d started", machine.VMID))
+	}
+	stopVM := func() {
+		machine, ok := selectedVM()
+		if !ok {
+			return
+		}
+		if err := core.StopVM(machine.VMID); err != nil {
+			walk.MsgBox(mw, "QEMU Manager", "Failed to stop VM: "+err.Error(), walk.MsgBoxIconError)
+			return
+		}
+		refreshVMs()
+		notify(fmt.Sprintf("VM %d stopped", machine.VMID))
+	}
+	previewVM := func() {
+		machine, ok := selectedVM()
+		if !ok {
+			return
+		}
+		command, err := core.BuildVMCommand(machine.VMID)
+		if err != nil {
+			_ = vmCommandPreview.SetText("Preview failed: " + err.Error())
+			return
+		}
+		_ = vmCommandPreview.SetText(command)
+		notify("Command preview updated")
+	}
+	fillSettings := func(settings config.Settings) {
+		_ = qemuPathEdit.SetText(settings.QEMUPath)
+		_ = storagePathEdit.SetText(settings.StoragePath)
+	}
+	refreshResolved := func() {
+		resolved := core.ResolvedQEMU()
+		if resolved.Path == "" {
+			_ = resolvedLabel.SetText("QEMU executable: not found")
+			return
+		}
+		_ = resolvedLabel.SetText(fmt.Sprintf("QEMU executable: %s (source: %s)", resolved.Path, resolved.Source))
+	}
+	readSettings := func() (config.Settings, error) {
+		return config.Settings{
+			QEMUPath:    strings.TrimSpace(qemuPathEdit.Text()),
+			StoragePath: strings.TrimSpace(storagePathEdit.Text()),
+		}, nil
+	}
+	saveSettings := func() {
+		settings, err := readSettings()
+		if err == nil {
+			err = core.SaveSettings(settings)
+		}
+		if err != nil {
+			_ = settingsStatus.SetText("Save failed: " + err.Error())
+			notify("Settings save failed")
+			return
+		}
+		_ = settingsStatus.SetText("Settings saved")
+		notify("Settings saved")
+		refreshResolved()
+	}
+	reloadSettings := func() {
+		fillSettings(core.Settings())
+		refreshResolved()
+		_ = settingsStatus.SetText("Settings reloaded")
+		notify("Settings reloaded")
+	}
+
+	menuItems := []MenuItem{
+		Menu{
+			Text: "&File",
+			Items: []MenuItem{
+				Action{Text: "&Add VM...", Shortcut: Shortcut{Modifiers: walk.ModControl, Key: walk.KeyN}, OnTriggered: addVM},
+				Action{Text: "&Save Settings", Shortcut: Shortcut{Modifiers: walk.ModControl, Key: walk.KeyS}, OnTriggered: saveSettings},
+				Separator{},
+				Action{Text: "E&xit", OnTriggered: func() { _ = mw.Close() }},
+			},
+		},
+		Menu{
+			Text: "&Help",
+			Items: []MenuItem{
+				Action{Text: "&About", OnTriggered: func() {
+					walk.MsgBox(mw, "QEMU Manager", "QEMU Manager 0.1.0\nWindows desktop QEMU management.", walk.MsgBoxIconInformation)
+				}},
+			},
+		},
+	}
 
 	if err := (MainWindow{
-		AssignTo: &mw,
-		Title:    "QEMU Manager",
-		MinSize:  Size{Width: 1024, Height: 640},
-		Size:     Size{Width: 1280, Height: 800},
-		Layout:   VBox{Margins: Margins{Left: 12, Top: 12, Right: 12, Bottom: 12}},
+		AssignTo:  &mw,
+		Title:     "QEMU Manager",
+		MinSize:   Size{Width: 1024, Height: 640},
+		Size:      Size{Width: 1280, Height: 800},
+		MenuItems: menuItems,
+		Layout:    VBox{Margins: Margins{Top: 20}, SpacingZero: true},
 		Children: []Widget{
-			Label{
-				Text: "QEMU Manager - Windows Desktop",
-				Font: Font{Family: "Segoe UI", PointSize: 12, Bold: true},
-			},
 			TabWidget{
+				AssignTo:      &tabWidget,
+				StretchFactor: 1,
+				MinSize:       Size{Width: 960, Height: 540},
 				Pages: []TabPage{
 					{
-						Title:  "Dashboard",
-						Layout: VBox{},
+						Title:  "Virtual Machines",
+						Layout: VBox{MarginsZero: true, SpacingZero: true},
 						Children: []Widget{
-							TextEdit{AssignTo: &dashboard, ReadOnly: true, VScroll: true},
+							ListBox{AssignTo: &vmListBox, Model: vmModel, StretchFactor: 1, MinSize: Size{Width: 100, Height: 80}},
+							Label{AssignTo: &vmStatusLabel, MaxSize: Size{Height: 20}},
+							Composite{
+								Layout:  HBox{},
+								MaxSize: Size{Height: 46},
+								Children: []Widget{
+									PushButton{Text: "Add VM", OnClicked: addVM},
+									PushButton{Text: "Edit VM", OnClicked: editVM},
+									PushButton{Text: "Delete VM", OnClicked: deleteVM},
+									PushButton{Text: "Start VM", OnClicked: startVM},
+									PushButton{Text: "Stop VM", OnClicked: stopVM},
+									PushButton{Text: "Preview command", OnClicked: previewVM},
+									HSpacer{},
+								},
+							},
+							TextEdit{AssignTo: &vmCommandPreview, ReadOnly: true, VScroll: true, MaxSize: Size{Height: 150}, MinSize: Size{Width: 100, Height: 60}},
 						},
 					},
-					{Title: "Virtual Machines", Layout: VBox{}},
-					{Title: "Storage", Layout: VBox{}},
-					{Title: "Networks", Layout: VBox{}},
-					{Title: "ISO Images", Layout: VBox{}},
-					{Title: "Templates", Layout: VBox{}},
-					{Title: "Tasks", Layout: VBox{}},
-					{Title: "Logs", Layout: VBox{}},
-					{Title: "Settings", Layout: VBox{}},
+					{
+						Title:  "Settings",
+						Layout: VBox{MarginsZero: true, SpacingZero: true},
+						Children: []Widget{
+							Composite{
+								Layout: Grid{Columns: 2},
+								Children: []Widget{
+									Label{Text: "General settings (applied to all VMs)", Font: Font{Bold: true}, ColumnSpan: 2},
+									Label{Text: "QEMU executable or directory"},
+									Composite{
+										Layout: HBox{},
+										Children: []Widget{
+											LineEdit{AssignTo: &qemuPathEdit, StretchFactor: 1},
+											PushButton{Text: "Browse...", OnClicked: func() {
+												browseFile(mw, "Select QEMU executable", "Executable files (*.exe)|*.exe|All files (*.*)|*.*", qemuPathEdit)
+											}},
+										},
+									},
+									Label{Text: "Storage path"},
+									Composite{
+										Layout: HBox{},
+										Children: []Widget{
+											LineEdit{AssignTo: &storagePathEdit, StretchFactor: 1},
+											PushButton{Text: "Browse...", OnClicked: func() {
+												browseFolder(mw, "Select storage folder", storagePathEdit)
+											}},
+										},
+									},
+								},
+							},
+							Composite{
+								Layout: HBox{},
+								Children: []Widget{
+									PushButton{Text: "Save", OnClicked: saveSettings},
+									PushButton{Text: "Reload", OnClicked: reloadSettings},
+									HSpacer{},
+								},
+							},
+							Label{AssignTo: &settingsStatus},
+							Label{AssignTo: &resolvedLabel},
+							VSpacer{},
+						},
+					},
 				},
 			},
 		},
@@ -61,18 +604,15 @@ func main() {
 		walk.MsgBox(nil, "QEMU Manager", "Failed to create window: "+err.Error(), walk.MsgBoxIconError)
 		return
 	}
+	assignMissingControlIDs(mw)
+	// Never restore a previously selected tab: Virtual Machines (index 0)
+	// is always the panel shown on startup.
+	mw.SetPersistent(false)
+	tabWidget.SetPersistent(false)
 
-	info := core.Info()
-	db := core.DatabaseStatus()
-	qemu := core.QEMUStatus()
-	dashboard.SetText(
-		"Application\n" +
-			fmt.Sprintf("Name: %s\nVersion: %s\nOS: %s\nData: %s\n\n", info.Name, info.Version, info.OS, info.DataDir) +
-			"Database\n" +
-			fmt.Sprintf("Path: %s\nSchema version: %d\nCollections: %d\nStatus: %s\n\n", db.Path, db.Version, len(db.Collections), dbStatus(db)) +
-			"QEMU\n" +
-			fmt.Sprintf("Directory: %s\nStatus: %s\nFound: %v\nMissing: %v\n", qemu.Directory, qemuStatus(qemu), qemu.Found, qemu.Missing),
-	)
+	fillSettings(core.Settings())
+	refreshResolved()
+	refreshVMs()
 
 	mw.Closing().Attach(func(canceled *bool, _ walk.CloseReason) {
 		if err := core.Stop(); err != nil {
@@ -81,19 +621,20 @@ func main() {
 	})
 
 	mw.Show()
+	// Virtual Machines is always the default panel. This runs after Show
+	// because Walk restores the previously selected tab during Show.
+	_ = tabWidget.SetCurrentIndex(0)
+	tabWidget.Pages().At(0).SetVisible(true)
+	tabWidget.Pages().At(1).SetVisible(false)
 	walk.App().Run()
 }
 
-func dbStatus(s app.DatabaseStatus) string {
-	if s.OK {
-		return "ok"
+func splitArgs(text string) []string {
+	var args []string
+	for _, line := range strings.Split(text, "\n") {
+		if arg := strings.TrimSpace(line); arg != "" {
+			args = append(args, arg)
+		}
 	}
-	return "error: " + s.Error
-}
-
-func qemuStatus(s app.QEMUStatus) string {
-	if s.OK {
-		return "ready"
-	}
-	return "incomplete"
+	return args
 }
