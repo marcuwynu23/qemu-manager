@@ -1,6 +1,6 @@
 # QEMU Manager — Project Architecture & Development Guidelines
 
-1. Project Overview
+## 1. Project Overview
 
 QEMU Manager is a lightweight, standalone QEMU virtualization management application for Microsoft Windows, written primarily in Go.
 
@@ -10,17 +10,20 @@ QEMU Manager is a management layer built around existing QEMU executables and su
 
 It is NOT a replacement for QEMU and is NOT intended to become a Proxmox VE distribution.
 
-Primary Objectives
-Provide a lightweight Windows desktop application for managing QEMU virtual machines.
-Use existing QEMU Windows executables as the virtualization engine.
-Manage virtual machines through a Go application backend.
-Use QEMU Machine Protocol (QMP) for runtime VM management.
-Use qemu-img for virtual disk operations.
-Use MingleDB as the application's primary and exclusive database.
-Package QEMU executables, libraries, firmware, and supporting resources with the application.
-Support portable deployment without requiring a dedicated database server.
-Provide an extensible architecture for future virtualization management features.
-2. Core Technology Stack
+### Primary Objectives
+
+- Provide a lightweight Windows desktop application for managing QEMU virtual machines.
+- Use existing QEMU Windows executables as the virtualization engine.
+- Manage virtual machines through a Go application backend.
+- Use QEMU Machine Protocol (QMP) for runtime VM management.
+- Use qemu-img for virtual disk operations.
+- Use MingleDB as the application's primary and exclusive database.
+- Package QEMU executables, libraries, firmware, and supporting resources with the application.
+- Support portable deployment without requiring a dedicated database server.
+- Provide an extensible architecture for future virtualization management features.
+
+## 2. Core Technology Stack
+
 Component	Technology
 Programming language	Go
 Desktop framework	Wails
@@ -35,19 +38,21 @@ VM communication	QEMU Machine Protocol (QMP)
 Configuration serialization	JSON / BSON as appropriate
 Application packaging	Windows portable application and installer
 Operating system	Windows 10 / Windows 11
-Database Requirement
+
+### Database Requirement
 
 MingleDB MUST be used as the application's primary and exclusive database.
 
 Repository:
-
+```
 https://github.com/mingledb/gomingleDB
+```
 
 Do not introduce SQLite, PostgreSQL, MySQL, MongoDB, or another database as an alternative application database.
 
 All persistent application metadata must use MingleDB.
 
-3. Architectural Principles
+## 3. Architectural Principles
 
 The application must follow a modular architecture with clear separation of responsibilities.
 
@@ -89,7 +94,7 @@ All virtualization operations must be handled by the Go backend.
 
 Use the following directory structure as the initial project organization:
 
-text
+```text
 qemu-manager/
 │
 ├── AGENTS.md
@@ -191,7 +196,7 @@ qemu-manager/
 ├── backups/
 ├── logs/
 └── build/
-
+```
 
 This structure may evolve as implementation progresses, but responsibilities must remain separated.
 
@@ -201,7 +206,9 @@ MingleDB is a fundamental component of QEMU Manager.
 
 Database repository:
 
+```
 https://github.com/mingledb/gomingleDB
+```
 
 Requirements
 Initialize MingleDB during application startup.
@@ -219,7 +226,7 @@ The database should be initialized through a dedicated package.
 
 Example conceptual usage:
 
-go
+```go
 package database
 
 import (
@@ -232,7 +239,7 @@ func Initialize(path string) error {
     DB = gomingleDB.New(path)
     return nil
 }
-
+```
 
 The exact initialization and error-handling behavior must be verified against the actual MingleDB version.
 
@@ -254,8 +261,10 @@ settings	Application settings
 users	Local application accounts
 audit_logs	Management activity
 migrations	Database schema version information
+
 Example VM document
-json
+
+```json
 {
   "vmid": 100,
   "name": "Windows Server 2022",
@@ -275,7 +284,7 @@ json
   "network": [],
   "created_at": "2026-12-15T00:00:00Z"
 }
-
+```
 
 This document is an initial logical schema. Adapt serialization and field types to MingleDB's actual BSON and query API.
 
@@ -310,12 +319,13 @@ QEMU is the virtualization execution engine.
 QEMU Manager must use the existing Windows QEMU executables.
 
 Required executables
+```bash
 qemu-system-x86_64.exe
 qemu-img.exe
 qemu-system-aarch64.exe
 qemu-nbd.exe
 qemu-io.exe
-
+```
 Additional executables may be included when needed.
 
 Executable discovery
