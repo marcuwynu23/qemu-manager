@@ -499,38 +499,19 @@ func main() {
 		notify("Settings reloaded")
 	}
 
-	menuItems := []MenuItem{
-		Menu{
-			Text: "&File",
-			Items: []MenuItem{
-				Action{Text: "&Add VM...", Shortcut: Shortcut{Modifiers: walk.ModControl, Key: walk.KeyN}, OnTriggered: addVM},
-				Action{Text: "&Save Settings", Shortcut: Shortcut{Modifiers: walk.ModControl, Key: walk.KeyS}, OnTriggered: saveSettings},
-				Separator{},
-				Action{Text: "E&xit", OnTriggered: func() { _ = mw.Close() }},
-			},
-		},
-		Menu{
-			Text: "&Help",
-			Items: []MenuItem{
-				Action{Text: "&About", OnTriggered: func() {
-					walk.MsgBox(mw, "QEMU Manager", "QEMU Manager 0.1.0\nWindows desktop QEMU management.", walk.MsgBoxIconInformation)
-				}},
-			},
-		},
-	}
-
 	if err := (MainWindow{
-		AssignTo:  &mw,
-		Title:     "QEMU Manager",
-		MinSize:   Size{Width: 1024, Height: 640},
-		Size:      Size{Width: 1280, Height: 800},
-		MenuItems: menuItems,
-		Layout:    VBox{Margins: Margins{Top: 20}, SpacingZero: true},
+		AssignTo:        &mw,
+		Title:           "QEMU Manager",
+		DisableMaximize: true,
+		DisableResizing: true,
+		MinSize:         Size{Width: 640, Height: 600},
+		Size:            Size{Width: 640, Height: 600},
+		Layout:          VBox{MarginsZero: true, SpacingZero: true},
 		Children: []Widget{
 			TabWidget{
 				AssignTo:      &tabWidget,
 				StretchFactor: 1,
-				MinSize:       Size{Width: 960, Height: 540},
+				MinSize:       Size{Width: 584, Height: 460},
 				Pages: []TabPage{
 					{
 						Title:  "Virtual Machines",
@@ -605,6 +586,11 @@ func main() {
 		return
 	}
 	assignMissingControlIDs(mw)
+	// Walk always creates a menu toolbar; hide the empty strip so it
+	// does not overlay the tab headers. There is no menu bar.
+	if tb := mw.ToolBar(); tb != nil {
+		tb.SetVisible(false)
+	}
 	// Never restore a previously selected tab: Virtual Machines (index 0)
 	// is always the panel shown on startup.
 	mw.SetPersistent(false)
@@ -621,6 +607,12 @@ func main() {
 	})
 
 	mw.Show()
+	// Compact Rufus-sized window on every start, even if a previous
+	// session left it maximized.
+	if win.IsZoomed(mw.Handle()) {
+		win.ShowWindow(mw.Handle(), win.SW_RESTORE)
+	}
+	_ = mw.SetSize(walk.Size{Width: 640, Height: 600})
 	// Virtual Machines is always the default panel. This runs after Show
 	// because Walk restores the previously selected tab during Show.
 	_ = tabWidget.SetCurrentIndex(0)
