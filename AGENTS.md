@@ -22,8 +22,8 @@ QEMU Manager is a management layer around existing QEMU executables. It is **not
 | Component | Technology |
 | --- | --- |
 | Language | Go |
-| Desktop framework | Wails |
-| Frontend | React + TypeScript |
+| Desktop framework | Walk (`github.com/tailscale/walk`) — native Win32, Windows-only |
+| UI | Pure Go native Win32 controls; no React, WebView, or browser |
 | Database | MingleDB (`github.com/mingledb/gomingleDB`), `.mgdb` format |
 | Virtualization engine | QEMU (`qemu-system-x86_64.exe`) |
 | Disk management | `qemu-img.exe` |
@@ -36,7 +36,7 @@ QEMU Manager is a management layer around existing QEMU executables. It is **not
 
 - MingleDB is the **only** application database. Never introduce SQLite, PostgreSQL, MySQL, MongoDB, an external database service, or any alternative.
 - All persistent application metadata goes through repository/data-access interfaces. Business logic must not manipulate MingleDB directly.
-- The frontend must never execute QEMU processes or arbitrary commands. All virtualization operations go through the Go backend via Wails bindings.
+- The UI layer must never execute QEMU processes or arbitrary commands. All virtualization operations go through the Go application and service layer.
 - Do not store virtual disk images, ISO files, or snapshot data inside MingleDB; store paths and metadata only.
 - Verify third-party APIs (especially MingleDB and QEMU) against their real source before relying on them. Do not invent methods or assume unsupported guarantees.
 - Prefer a working, reliable implementation over many incomplete features. Build incrementally, phase by phase.
@@ -48,12 +48,12 @@ QEMU Manager is a management layer around existing QEMU executables. It is **not
 
 | Layer | Responsibility |
 | --- | --- |
-| Presentation | React frontend, Wails desktop integration, dashboards and management UI. |
+| Presentation | Walk native Win32 windows, controls, dashboards and management UI. |
 | Application | VM orchestration, storage/network/process/task/config management. |
 | Data access | MingleDB integration, repository interfaces, validation, initialization, backup/recovery. |
 | Infrastructure | QEMU executable/process management, QMP, Windows integration, filesystem. |
 
-Business logic stays independent of Wails; database access stays behind repository interfaces; frontend and backend responsibilities stay separate.
+Business logic stays independent of the UI framework; database access stays behind repository interfaces; UI and application responsibilities stay separate.
 
 ### Directory structure
 
@@ -73,7 +73,7 @@ qemu-manager/
 │   ├── process/        manager.go
 │   ├── task/           manager.go
 │   └── platform/windows/  virtualization.go, process.go
-├── frontend/           src/, components/, pages/, layouts/, services/
+├── internal/ui/        native Win32 windows, panels, dialogs
 ├── resources/          icons/, assets/
 ├── data/               qemu-manager.mgdb
 ├── qemu/               bin/, share/, libraries/
@@ -177,17 +177,19 @@ Provide ISO and virtual disk inventory, storage definitions, disk attach/detach,
 
 ## Task management
 
-Run long operations (VM/disk create, convert, resize, startup/shutdown, ISO scan, clone, backup) through a background task manager that never blocks the frontend. Each task has a unique ID, operation type, VM ID, status, progress where available, start/completion times, and error information. Persist history in MingleDB.
+Run long operations (VM/disk create, convert, resize, startup/shutdown, ISO scan, clone, backup) through a background task manager that never blocks the UI. Each task has a unique ID, operation type, VM ID, status, progress where available, start/completion times, and error information. Persist history in MingleDB.
 
-## Frontend (Wails + React + TypeScript)
+## Desktop UI (native Win32 via Walk)
 
-This is a native Windows desktop application, not a web app: Wails embeds the React/TS UI into a single desktop binary. Do not add a web server, browser hosting, or any remote/web deployment target.
+This is a native Windows desktop GUI built with Walk. All widgets are real Win32 controls in a single Go executable. Do not add React, TypeScript, WebView, a web server, browser hosting, or any remote/web deployment target.
 
-Navigation: Dashboard, Virtual Machines, Storage, Networks, ISO Images, Templates, Tasks, Logs, Settings. Dashboard shows VM totals/status, storage, activity, recent tasks, and app status. VM views cover overview, hardware/storage/network configuration, console, snapshots, task history, and logs. Communicate with Go only through Wails bindings; never run QEMU commands from JavaScript.
+Navigation: Dashboard, Virtual Machines, Storage, Networks, ISO Images, Templates, Tasks, Logs, Settings. Dashboard shows VM totals/status, storage, activity, recent tasks, and app status. VM views cover overview, hardware/storage/network configuration, console, snapshots, task history, and logs. UI handlers call application services directly; never run QEMU commands from UI code.
 
-## Windows platform
+## Windows platform (Windows-only)
 
-Target Windows 10/11 as a regular desktop app: no dedicated hypervisor OS, Linux dependency, Proxmox dependency, or external database service. Support portable deployment and an optional installer. Handle Windows process lifecycle, filesystem paths, and shutdown cleanup correctly. Detect acceleration backends (WHPX, TCG) and select per host capability and QEMU build support; never assume hardware acceleration is available.
+This is a **Windows-only** native desktop GUI for Windows 10/11. Never add macOS/Linux targets, cross-platform build artifacts (for example `build/darwin`), or a remote/web deployment target. Build with `go build -o build/bin/qemu-manager.exe .` and embed the Common Controls 6 manifest (`build/windows/qemu-manager.manifest`).
+
+No dedicated hypervisor OS, Linux dependency, Proxmox dependency, or external database service. Support portable deployment and an optional installer. Handle Windows process lifecycle, filesystem paths, and shutdown cleanup correctly. Detect acceleration backends (WHPX, TCG) and select per host capability and QEMU build support; never assume hardware acceleration is available.
 
 ## Security
 
@@ -205,29 +207,29 @@ Use Go's structured logging. Record startup, database initialization, QEMU disco
 
 | Phase | Focus |
 | --- | --- |
-| 1 — Foundation | Go/Wails project, React+TS, MingleDB integration and initialization, repositories, QEMU discovery, logging. |
+| 1 — Foundation | Go/Walk project, native Win32 UI, MingleDB integration and initialization, repositories, QEMU discovery, logging. |
 | 2 — VM management | Config structures, create/persistence, command generation, start/shutdown, process tracking. |
 | 3 — QMP | Communication, connection lifecycle, status, graceful shutdown, pause/resume, event monitoring. |
 | 4 — Storage | qemu-img integration, disk create/resize/convert, ISO inventory, storage management. |
-| 5 — Frontend | Dashboard, VM list/creation wizard/config, tasks interface, settings. |
+| 5 — Desktop UI | Dashboard, VM list/creation wizard/config, tasks interface, settings. |
 | 6 — Networking & console | NAT, port forwarding, graphical/serial console. |
 | 7 — Advanced | Clone, templates, snapshots, backup/restore, monitoring, audit logging, migration/recovery. |
 | 8 — Packaging | Portable build, installer, QEMU dependency packaging, dependency validation, upgrades, Windows testing. |
 
 ## Coding standards
 
-Idiomatic Go; small focused packages; business logic independent of Wails; database access behind repository interfaces; `context.Context` for cancellable operations; explicit error handling; minimal global mutable state; no unnecessary dependencies; structured logging; unit tests for core logic and integration tests for QEMU/MingleDB; document exported symbols; separate frontend/backend responsibilities; no hardcoded executable paths or command configurations.
+Idiomatic Go; small focused packages; business logic independent of the UI framework; database access behind repository interfaces; `context.Context` for cancellable operations; explicit error handling; minimal global mutable state; no unnecessary dependencies; structured logging; unit tests for core logic and integration tests for QEMU/MingleDB; document exported symbols; separate UI/application responsibilities; no hardcoded executable paths or command configurations.
 
 ## AI agent rules
 
 1. Read this file before making changes and inspect existing source before creating new files.
 2. Inspect the real MingleDB and QEMU APIs; never invent methods or assume unsupported capabilities.
 3. Never replace MingleDB with another database or introduce an external database server.
-4. Keep QEMU integration out of the frontend; use QMP for runtime management and qemu-img for disks.
+4. Keep QEMU integration out of the UI layer; use QMP for runtime management and qemu-img for disks.
 5. Preserve the QEMU distribution's directory structure; do not assume Windows networking or acceleration capabilities.
 6. Avoid unnecessary architectural complexity; update documentation when architecture changes.
 7. Emphasize working, incremental functionality; test before declaring completion.
 
 ## Project vision
 
-QEMU provides virtualization, Go orchestration, MingleDB persistent data, Wails desktop integration, React UI, and Windows as the host. The goal is a reliable, self-contained, extensible virtualization management platform independent of Proxmox VE and dedicated hypervisor OSes, with MingleDB as its native embedded database.
+QEMU provides virtualization, Go orchestration, MingleDB persistent data, Walk native Win32 UI, and Windows as the host. The goal is a reliable, self-contained, extensible virtualization management platform independent of Proxmox VE and dedicated hypervisor OSes, with MingleDB as its native embedded database.
