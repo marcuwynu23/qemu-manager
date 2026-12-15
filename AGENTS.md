@@ -90,20 +90,20 @@ This structure may evolve, but responsibility separation must remain.
 
 Initialize MingleDB at startup, store a single `.mgdb` file in the application data directory, and use a dedicated repository per collection. Provide centralized initialization, versioning/migrations, backup, and integrity verification, with explicit error handling. No UI component may access the database directly.
 
-### Initialization API is unverified
+### Verified initialization API (gomingleDB v1.1.0)
 
-The exact constructor, operations, and error handling **must be verified against the installed `gomingleDB` version** before any database code is written. The conceptual snippet below is illustrative only — do not treat it as a real API:
+The API was verified against the real source. `New(path)` takes a directory or an explicit `.mgdb` file path and returns `*MingleDB` with **no error**. There is no `Close` method. Operations are `InsertOne`, `FindAll`, `Find`, `FindOne`, `UpdateOne`, `DeleteOne`, `DefineSchema`, `ListCollections`, and auth helpers.
 
 ```go
-// Illustrative only — verify against actual gomingleDB source.
-var DB *gomingleDB.MingleDB
-func Initialize(path string) error {
-    DB = gomingleDB.New(path)
-    return nil
-}
+handle := gomingleDB.New("data/qemu-manager.mgdb") // creates parent dirs
+handle.DefineSchema("vms", gomingleDB.SchemaDefinition{
+    "vmid": {Type: "number", Required: true, Unique: true},
+    "name": {Type: "string", Required: true},
+})
+err := handle.InsertOne("vms", map[string]any{"vmid": 100, "name": "example"})
 ```
 
-Do not assume constructor signatures, concurrency guarantees, or transactional behavior from this example.
+Do not invent methods or assume transactional/durability guarantees the library does not provide.
 
 ### Required collections
 
