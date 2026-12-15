@@ -1,0 +1,14 @@
+build/bin
+data/*.mgdb
+logs/*
+!logs/.gitkeep
+machines/*
+!machines/.gitkeep
+storage/disks/*
+!storage/disks/.gitkeep
+storage/iso/*
+!storage/iso/.gitkeep
+storage/templates/*
+!storage/templates/.gitkeep
+backups/*
+!backups/.gitkeep
