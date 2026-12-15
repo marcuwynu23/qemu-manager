@@ -528,7 +528,7 @@ func main() {
 									PushButton{Text: "Delete VM", OnClicked: deleteVM},
 									PushButton{Text: "Start VM", OnClicked: startVM},
 									PushButton{Text: "Stop VM", OnClicked: stopVM},
-									PushButton{Text: "Preview command", OnClicked: previewVM},
+									PushButton{Text: "Preview CMD", OnClicked: previewVM},
 									HSpacer{},
 								},
 							},
