@@ -64,10 +64,11 @@ qemu-manager/
 ├── main.go
 ├── internal/
 │   ├── app/            app.go, lifecycle.go
+│   ├── config/         config.go (QEMU path, ISO/disk, runtime arguments)
 │   ├── database/       database.go, initialization.go, migration.go, backup.go
 │   ├── repository/     vm, storage, network, task, settings, audit repositories
-│   ├── qemu/           executable.go, command.go, process.go, qmp.go, capabilities.go
-│   ├── vm/             manager.go, create.go, config.go, lifecycle.go, monitor.go, validation.go
+│   ├── qemu/           executable.go, resolve.go, command.go, process.go, qmp.go, capabilities.go
+│   ├── vm/             vm.go, repository.go, runconfig.go, validation.go, manager.go, lifecycle.go, monitor.go
 │   ├── storage/        manager.go, disk.go, iso.go, snapshot.go
 │   ├── network/        manager.go, configuration.go
 │   ├── process/        manager.go
@@ -153,11 +154,17 @@ Support executable discovery relative to the app directory, an externally config
 
 Preserve the distribution's `share/`, `libraries/`, firmware, BIOS, UEFI, device definitions, and DLL layout. Do not assume all Windows QEMU distributions share an identical layout; configure runtime paths per selected distribution.
 
+## QEMU executable settings and runtime arguments
+
+The QEMU executable is resolved in this order: UI-configured path, `QEMU_PATH` / `QEMU_DIR` / `QEMU_SYSTEM_X86_64` environment variables (including `%VAR%` expansion), `PATH`, then `qemu/bin` and the app directory. Settings are persisted in the `settings` collection through the settings repository.
+
+The Settings tab contains only global settings: the QEMU executable/directory and the storage root path. Per-VM values (ISO, disk, memory, CPU, extra arguments) belong in the VM dialog, not in global settings. `vm.RunConfig` validates per-VM values and builds structured arguments via `qemu.Command`; no shell concatenation and no QEMU execution from UI code.
+
 ## Virtual machine management
 
 Provide a centralized VM module with: create, delete, start, graceful shutdown, force stop, restart, pause, resume, clone, hardware editing, status monitoring, uptime tracking, and startup behavior.
 
-Each VM has its own configuration document and dedicated filesystem directory. Support CPU model/cores/threads, RAM, machine type, BIOS/UEFI, disks, optical drives, NICs, display, USB, serial devices, and boot order. Validate configuration before starting QEMU.
+Each VM has its own configuration document and per-VM settings (executable override, ISO, disk, memory, CPU, extra arguments), edited through a native dialog. Validate configuration before starting QEMU. `internal/process` tracks running QEMU processes by VM ID; UI start/stop actions call application services only.
 
 ## QMP
 
@@ -183,7 +190,7 @@ Run long operations (VM/disk create, convert, resize, startup/shutdown, ISO scan
 
 This is a native Windows desktop GUI built with Walk. All widgets are real Win32 controls in a single Go executable. Do not add React, TypeScript, WebView, a web server, browser hosting, or any remote/web deployment target.
 
-Navigation: Dashboard, Virtual Machines, Storage, Networks, ISO Images, Templates, Tasks, Logs, Settings. Dashboard shows VM totals/status, storage, activity, recent tasks, and app status. VM views cover overview, hardware/storage/network configuration, console, snapshots, task history, and logs. UI handlers call application services directly; never run QEMU commands from UI code.
+Navigation: Dashboard, Virtual Machines, Settings. Empty placeholder tabs are not shipped; add a tab only when it has working content. Dashboard shows app/database/QEMU status and a refresh action. The Virtual Machines tab lists saved VMs with add/edit/delete dialogs; each VM stores its own executable, ISO, disk, memory, CPU and extra arguments. UI handlers call application services directly; never run QEMU commands from UI code.
 
 ## Windows platform (Windows-only)
 
