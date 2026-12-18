@@ -18,7 +18,7 @@ else
 	CP_CMD = cp -f $(MANIFEST_SRC) $(MANIFEST_DST)
 endif
 
-.PHONY: all help build run clean test vet fmt check FORCE
+.PHONY: all help build run clean test vet fmt check ui-check FORCE
 
 .DEFAULT_GOAL := help
 
@@ -31,6 +31,7 @@ help:
 	@echo   make vet     Run go vet ./...
 	@echo   make fmt     Run go fmt ./...
 	@echo   make check   fmt, vet, test, then build
+	@echo   make ui-check  Live UI smoke check (Windows, needs a desktop session)
 	@echo   make clean   Remove build/bin and the Go build cache
 
 all: build
@@ -59,6 +60,9 @@ fmt:
 	$(GO) fmt ./...
 
 check: fmt vet test build
+
+ui-check: build
+	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ui-smoke.ps1
 
 clean:
 	-$(RM_CMD)
