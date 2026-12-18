@@ -505,3 +505,92 @@ func TestEnsureUEFIDetectsShareFirmware(t *testing.T) {
 		t.Fatalf("UEFI disabled: code=%q vars=%q, want empty", code, vars)
 	}
 }
+
+func TestVMOpsBeforeStart(t *testing.T) {
+	a, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := a.StartVM(100); err == nil {
+		t.Fatal("StartVM before Start returned nil error")
+	}
+	if err := a.StopVM(100); err == nil {
+		t.Fatal("StopVM before Start returned nil error")
+	}
+	if _, err := a.BuildVMCommand(100); err == nil {
+		t.Fatal("BuildVMCommand before Start returned nil error")
+	}
+	if _, err := a.VMs(); err == nil {
+		t.Fatal("VMs before Start returned nil error")
+	}
+}
+
+func TestEnsureDiskExplicitExistingPathReused(t *testing.T) {
+	clearQEMUEnvironment(t)
+	root := t.TempDir()
+	a, err := New(root)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer a.Stop()
+
+	disk := filepath.Join(root, "custom.img")
+	if err := os.WriteFile(disk, []byte("keep-me"), 0o644); err != nil {
+		t.Fatalf("WriteFile disk: %v", err)
+	}
+	machine := vm.VM{VMID: 100, DiskPath: disk, DiskSizeGB: 5}
+	if err := a.ensureDisk(&machine); err != nil {
+		t.Fatalf("ensureDisk: %v", err)
+	}
+	data, err := os.ReadFile(disk)
+	if err != nil || string(data) != "keep-me" {
+		t.Fatalf("existing disk overwritten: data=%q err=%v", data, err)
+	}
+	if machine.DiskPath != disk {
+		t.Fatalf("DiskPath changed to %q", machine.DiskPath)
+	}
+}
+
+func TestEnsureDiskSizeZeroIsNoOp(t *testing.T) {
+	clearQEMUEnvironment(t)
+	root := t.TempDir()
+	a, err := New(root)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer a.Stop()
+
+	machine := vm.VM{VMID: 100}
+	if err := a.ensureDisk(&machine); err != nil {
+		t.Fatalf("ensureDisk size 0: %v", err)
+	}
+	if machine.DiskPath != "" {
+		t.Fatalf("DiskPath = %q, want empty", machine.DiskPath)
+	}
+	if _, err := os.Stat(filepath.Join(root, "storage")); !os.IsNotExist(err) {
+		t.Fatalf("storage dir created for size 0: err=%v", err)
+	}
+}
+
+func TestEnsureUEFINoShareReturnsEmpty(t *testing.T) {
+	clearQEMUEnvironment(t)
+	a, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer a.Stop()
+
+	machine := vm.VM{VMID: 100, UEFI: true}
+	if code, vars := a.ensureUEFI(&machine); code != "" || vars != "" {
+		t.Fatalf("no share: code=%q vars=%q, want empty", code, vars)
+	}
+}
