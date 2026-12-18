@@ -67,3 +67,21 @@ func TestValidateDriveAndNIC(t *testing.T) {
 		t.Fatal("ValidateNIC accepted malformed forward")
 	}
 }
+
+func TestSeedISOValidationAndRoundTrip(t *testing.T) {
+	valid := VM{Name: "vm", MemoryMB: 1024, CPUs: 1, SeedISOPath: `D:\seed.iso`}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("Validate valid seed: %v", err)
+	}
+	invalid := valid
+	invalid.SeedISOPath = `D:\seed.img`
+	if err := invalid.Validate(); err == nil {
+		t.Fatal("Validate accepted .img seed path")
+	}
+	if got := DecodeVM(valid.Document()); got.SeedISOPath != valid.SeedISOPath {
+		t.Fatalf("SeedISOPath round-trip = %q, want %q", got.SeedISOPath, valid.SeedISOPath)
+	}
+	if cfg := valid.RunConfig(); cfg.SeedISOPath != valid.SeedISOPath {
+		t.Fatalf("RunConfig SeedISOPath = %q", cfg.SeedISOPath)
+	}
+}

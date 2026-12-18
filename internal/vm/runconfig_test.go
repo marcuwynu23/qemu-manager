@@ -183,3 +183,41 @@ func TestCommandRejectsBadDriveAndNIC(t *testing.T) {
 		t.Fatal("Command accepted invalid port forward")
 	}
 }
+
+func TestCommandWithSeedISO(t *testing.T) {
+	seed := touch(t, "seed.iso")
+	disk := touch(t, "disk.qcow2")
+	cfg := RunConfig{
+		Executable:  `C:\qemu\qemu-system-x86_64.exe`,
+		DiskPath:    disk,
+		SeedISOPath: seed,
+		MemoryMB:    2048,
+		CPUs:        2,
+	}
+	command, err := cfg.Command()
+	if err != nil {
+		t.Fatalf("Command: %v", err)
+	}
+	args := command.Arguments
+	foundDrive, foundBoot := false, false
+	for i, arg := range args {
+		if arg == "-drive" && i+1 < len(args) && args[i+1] == "file="+seed+",media=cdrom,readonly=on" {
+			foundDrive = true
+		}
+		if arg == "-boot" && i+1 < len(args) && args[i+1] == "order=c" {
+			foundBoot = true
+		}
+	}
+	if !foundDrive {
+		t.Errorf("args %v missing seed cdrom drive", args)
+	}
+	if !foundBoot {
+		t.Errorf("args %v missing boot order=c (seed must not force cdrom boot)", args)
+	}
+
+	bad := cfg
+	bad.SeedISOPath = `C:\seed.img`
+	if _, err := bad.Command(); err == nil {
+		t.Fatal("Command accepted non-ISO seed path")
+	}
+}

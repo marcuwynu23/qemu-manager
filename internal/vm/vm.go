@@ -12,6 +12,7 @@ type VM struct {
 	Name        string
 	QEMUPath    string
 	ISOPath     string
+	SeedISOPath string // cloud-init NoCloud seed ISO (volume label cidata) or Fedora CoreOS ignition seed ISO
 	DiskPath    string
 	DiskSizeGB  int
 	MemoryMB    int
@@ -39,6 +40,11 @@ func (v VM) Validate() error {
 	if v.ISOPath != "" {
 		if err := ValidateISO(v.ISOPath); err != nil {
 			return fmt.Errorf("iso: %w", err)
+		}
+	}
+	if v.SeedISOPath != "" {
+		if err := ValidateISO(v.SeedISOPath); err != nil {
+			return fmt.Errorf("seed iso: %w", err)
 		}
 	}
 	if v.DiskPath != "" {
@@ -79,6 +85,7 @@ func (v VM) RunConfig() RunConfig {
 	return RunConfig{
 		Name:        v.Name,
 		ISOPath:     v.ISOPath,
+		SeedISOPath: v.SeedISOPath,
 		DiskPath:    v.DiskPath,
 		MemoryMB:    v.MemoryMB,
 		CPUs:        v.CPUs,
@@ -94,21 +101,22 @@ func (v VM) RunConfig() RunConfig {
 // Document converts the VM into a MingleDB document.
 func (v VM) Document() map[string]any {
 	return map[string]any{
-		"vmid":         float64(v.VMID),
-		"name":         v.Name,
-		"qemu_path":    v.QEMUPath,
-		"iso_path":     v.ISOPath,
-		"disk_path":    v.DiskPath,
-		"disk_size_gb": v.DiskSizeGB,
-		"memory_mb":    v.MemoryMB,
-		"cpus":         v.CPUs,
-		"machine":      v.Machine,
-		"cpu_model":    v.CPUModel,
-		"accel":        v.Accel,
-		"uefi":         v.UEFI,
-		"extra_drives": jsonString(v.ExtraDrives),
-		"nics":         jsonString(v.NICs),
-		"extra_args":   strings.Join(v.ExtraArgs, "\n"),
+		"vmid":          float64(v.VMID),
+		"name":          v.Name,
+		"qemu_path":     v.QEMUPath,
+		"iso_path":      v.ISOPath,
+		"seed_iso_path": v.SeedISOPath,
+		"disk_path":     v.DiskPath,
+		"disk_size_gb":  v.DiskSizeGB,
+		"memory_mb":     v.MemoryMB,
+		"cpus":          v.CPUs,
+		"machine":       v.Machine,
+		"cpu_model":     v.CPUModel,
+		"accel":         v.Accel,
+		"uefi":          v.UEFI,
+		"extra_drives":  jsonString(v.ExtraDrives),
+		"nics":          jsonString(v.NICs),
+		"extra_args":    strings.Join(v.ExtraArgs, "\n"),
 	}
 }
 
@@ -127,6 +135,7 @@ func DecodeVM(doc map[string]any) VM {
 		Name:        stringFrom(doc["name"]),
 		QEMUPath:    stringFrom(doc["qemu_path"]),
 		ISOPath:     stringFrom(doc["iso_path"]),
+		SeedISOPath: stringFrom(doc["seed_iso_path"]),
 		DiskPath:    stringFrom(doc["disk_path"]),
 		DiskSizeGB:  intFrom(doc["disk_size_gb"]),
 		MemoryMB:    intFrom(doc["memory_mb"]),

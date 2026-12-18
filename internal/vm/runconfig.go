@@ -19,9 +19,12 @@ type RunConfig struct {
 	CPUModel   string // empty omits -cpu
 	Accel      string // empty omits -accel
 	ISOPath    string
-	DiskPath   string
-	MemoryMB   int
-	CPUs       int
+	// SeedISOPath is attached as a read-only cdrom for cloud-init
+	// NoCloud (label cidata) or Fedora CoreOS ignition seeding.
+	SeedISOPath string
+	DiskPath    string
+	MemoryMB    int
+	CPUs        int
 	// FirmwareCode and FirmwareVars are resolved pflash images. Empty
 	// values boot in legacy BIOS mode.
 	FirmwareCode string
@@ -102,6 +105,16 @@ func (c RunConfig) Command() (qemu.Command, error) {
 		}
 		args = append(args, "-drive", fmt.Sprintf("file=%s,media=cdrom,readonly=on", c.ISOPath))
 		boot = "d"
+	}
+
+	if c.SeedISOPath != "" {
+		if err := ValidateISO(c.SeedISOPath); err != nil {
+			return qemu.Command{}, fmt.Errorf("seed iso: %w", err)
+		}
+		if err := requireFile(c.SeedISOPath); err != nil {
+			return qemu.Command{}, fmt.Errorf("seed iso: %w", err)
+		}
+		args = append(args, "-drive", fmt.Sprintf("file=%s,media=cdrom,readonly=on", c.SeedISOPath))
 	}
 
 	for _, drive := range c.ExtraDrives {
