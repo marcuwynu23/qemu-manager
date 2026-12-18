@@ -221,3 +221,85 @@ func TestCommandWithSeedISO(t *testing.T) {
 		t.Fatal("Command accepted non-ISO seed path")
 	}
 }
+
+func TestCommandFirmwareRequiresExistingFiles(t *testing.T) {
+	code := touch(t, "edk2-code.fd")
+	base := RunConfig{Executable: "qemu.exe", MemoryMB: 1024, CPUs: 1, FirmwareCode: code}
+
+	withMissingVars := base
+	withMissingVars.FirmwareVars = filepath.Join(t.TempDir(), "missing-vars.fd")
+	if _, err := withMissingVars.Command(); err == nil {
+		t.Fatal("Command accepted missing firmware vars file")
+	}
+
+	withMissingCode := base
+	withMissingCode.FirmwareCode = filepath.Join(t.TempDir(), "missing-code.fd")
+	if _, err := withMissingCode.Command(); err == nil {
+		t.Fatal("Command accepted missing firmware code file")
+	}
+
+	ok := base
+	ok.FirmwareVars = touch(t, "vars.fd")
+	if _, err := ok.Command(); err != nil {
+		t.Fatalf("Command with existing firmware: %v", err)
+	}
+}
+
+func TestCommandExtraDriveDefaultsAndReadOnly(t *testing.T) {
+	extra := touch(t, "extra.img")
+	cfg := RunConfig{
+		Executable:  "qemu.exe",
+		MemoryMB:    1024,
+		CPUs:        1,
+		ExtraDrives: []Drive{{Path: extra, ReadOnly: true}},
+	}
+	command, err := cfg.Command()
+	if err != nil {
+		t.Fatalf("Command: %v", err)
+	}
+	want := "file=" + extra + ",if=virtio,format=raw,readonly=on"
+	args := command.Arguments
+	found := false
+	for i, arg := range args {
+		if arg == "-drive" && i+1 < len(args) && args[i+1] == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("args %v missing %q", args, want)
+	}
+}
+
+func TestCommandNICDefaultModel(t *testing.T) {
+	cfg := RunConfig{
+		Executable: "qemu.exe",
+		MemoryMB:   1024,
+		CPUs:       1,
+		NICs:       []NIC{{HostForwards: []string{"tcp::2222-:22"}}},
+	}
+	command, err := cfg.Command()
+	if err != nil {
+		t.Fatalf("Command: %v", err)
+	}
+	if got := command.String(); !strings.Contains(got, "-nic user,model=e1000,hostfwd=tcp::2222-:22") {
+		t.Fatalf("command %q missing default-model NIC", got)
+	}
+}
+
+func TestCommandSeedRequiresExistingFile(t *testing.T) {
+	cfg := RunConfig{
+		Executable:  "qemu.exe",
+		MemoryMB:    1024,
+		CPUs:        1,
+		SeedISOPath: filepath.Join(t.TempDir(), "missing-seed.iso"),
+	}
+	if _, err := cfg.Command(); err == nil {
+		t.Fatal("Command accepted missing seed ISO file")
+	}
+}
+
+func TestCommandRequiresExecutable(t *testing.T) {
+	if _, err := (RunConfig{MemoryMB: 1024, CPUs: 1}).Command(); err == nil {
+		t.Fatal("Command accepted empty executable")
+	}
+}

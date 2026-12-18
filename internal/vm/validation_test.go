@@ -85,3 +85,138 @@ func TestSeedISOValidationAndRoundTrip(t *testing.T) {
 		t.Fatalf("RunConfig SeedISOPath = %q", cfg.SeedISOPath)
 	}
 }
+
+func TestValidateImagePathBranches(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		fn   func(string) error
+		path string
+	}{
+		{"iso empty", ValidateISO, ""},
+		{"iso spaces", ValidateISO, "   "},
+		{"iso nul", ValidateISO, "a\x00b.iso"},
+		{"iso wrong ext", ValidateISO, `C:\disk.qcow2`},
+		{"iso uppercase ok", ValidateISO, `C:\BOOT.ISO`},
+		{"disk nul", ValidateDisk, "a\x00b.qcow2"},
+		{"disk ok", ValidateDisk, `C:\disk.img`},
+	} {
+		err := tt.fn(tt.path)
+		wantErr := !(tt.name == "iso uppercase ok" || tt.name == "disk ok")
+		if wantErr && err == nil {
+			t.Errorf("%s: expected error for %q", tt.name, tt.path)
+		}
+		if !wantErr && err != nil {
+			t.Errorf("%s: unexpected error for %q: %v", tt.name, tt.path, err)
+		}
+	}
+}
+
+func TestVMValidateBranches(t *testing.T) {
+	base := VM{Name: "vm", MemoryMB: 1024, CPUs: 1}
+	tests := []struct {
+		name   string
+		mutate func(v *VM)
+	}{
+		{"empty name", func(v *VM) { v.Name = "  " }},
+		{"nul qemu path", func(v *VM) { v.QEMUPath = "a\x00b" }},
+		{"memory zero", func(v *VM) { v.MemoryMB = 0 }},
+		{"cpus zero", func(v *VM) { v.CPUs = -1 }},
+		{"bad iso", func(v *VM) { v.ISOPath = `C:\boot.img` }},
+		{"bad disk", func(v *VM) { v.DiskPath = `C:\boot.iso` }},
+		{"machine newline", func(v *VM) { v.Machine = "q35\nsmp" }},
+		{"cpu nul", func(v *VM) { v.CPUModel = "max\x00" }},
+		{"accel cr", func(v *VM) { v.Accel = "tcg\r" }},
+		{"bad extra arg", func(v *VM) { v.ExtraArgs = []string{"-x\n-y"} }},
+	}
+	for _, tt := range tests {
+		v := base
+		tt.mutate(&v)
+		if err := v.Validate(); err == nil {
+			t.Errorf("%s: expected validation error", tt.name)
+		}
+	}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("base VM should validate: %v", err)
+	}
+}
+
+func TestValidateDriveBranches(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		drive Drive
+		valid bool
+	}{
+		{"minimal", Drive{Path: `D:\a.qcow2`}, true},
+		{"ide raw", Drive{Path: `D:\a.img`, Interface: "ide", Format: "raw"}, true},
+		{"sata vmdk", Drive{Path: `D:\a.qcow2`, Interface: "sata", Format: "vmdk"}, true},
+		{"bad path ext", Drive{Path: `D:\a.iso`}, false},
+		{"bad format", Drive{Path: `D:\a.qcow2`, Format: "vhd"}, false},
+		{"empty path", Drive{}, false},
+	} {
+		err := ValidateDrive(tt.drive)
+		if tt.valid && err != nil {
+			t.Errorf("%s: unexpected %v", tt.name, err)
+		}
+		if !tt.valid && err == nil {
+			t.Errorf("%s: expected error", tt.name)
+		}
+	}
+}
+
+func TestValidateHostForwardTable(t *testing.T) {
+	cases := []struct {
+		fwd   string
+		valid bool
+	}{
+		{"tcp:127.0.0.1:50000-:50000", true},
+		{"udp::5353-:53", true},
+		{"tcp:0.0.0.0:8080-:80", true},
+		{"tcp:127.0.0.1:8000-8010-:80", true},
+		{"", false},
+		{"tcp:127.0.0.1:80", false},
+		{"http:127.0.0.1:80-:80", false},
+		{"tcp:127.0.0.1:abc-:80", false},
+		{"tcp:127.0.0.1:99999-:80", false},
+		{"tcp:127.0.0.1:-:80", false},
+		{"tcp:127.0.0.1:80-:", false},
+		{"tcp:127.0.0.1:80-:99999", false},
+	}
+	for _, tt := range cases {
+		err := ValidateHostForward(tt.fwd)
+		if tt.valid && err != nil {
+			t.Errorf("ValidateHostForward(%q): unexpected %v", tt.fwd, err)
+		}
+		if !tt.valid && err == nil {
+			t.Errorf("ValidateHostForward(%q): expected error", tt.fwd)
+		}
+	}
+}
+
+func TestDecodeVMNumericAndInvalidJSON(t *testing.T) {
+	cases := []struct {
+		name string
+		doc  map[string]any
+	}{
+		{"int types", map[string]any{"vmid": 100, "memory_mb": int32(2048), "cpus": 2, "disk_size_gb": float64(10)}},
+		{"invalid drives json", map[string]any{"vmid": float64(1), "extra_drives": "not-json"}},
+		{"invalid nics json", map[string]any{"vmid": float64(1), "nics": "{broken"}},
+		{"missing fields", map[string]any{}},
+	}
+	for _, tt := range cases {
+		got := DecodeVM(tt.doc)
+		switch tt.name {
+		case "int types":
+			if got.VMID != 100 || got.MemoryMB != 2048 || got.CPUs != 2 || got.DiskSizeGB != 10 {
+				t.Errorf("%s: got %+v", tt.name, got)
+			}
+		case "invalid drives json":
+			if got.ExtraDrives != nil {
+				t.Errorf("%s: ExtraDrives = %v, want nil", tt.name, got.ExtraDrives)
+			}
+		case "invalid nics json":
+			if got.NICs != nil {
+				t.Errorf("%s: NICs = %v, want nil", tt.name, got.NICs)
+			}
+		}
+	}
+}
