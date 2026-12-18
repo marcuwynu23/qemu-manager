@@ -116,11 +116,14 @@ func showVMDialog(owner walk.Form, current vm.VM) (vm.VM, bool) {
 		title = fmt.Sprintf("VM %d settings", current.VMID)
 	}
 	var dlg *walk.Dialog
-	var nameEdit, isoEdit, diskEdit, diskSizeEdit, memoryEdit, cpusEdit *walk.LineEdit
+	var nameEdit, isoEdit, seedEdit, diskEdit, diskSizeEdit, memoryEdit, cpusEdit *walk.LineEdit
 	var machineEdit, cpuEdit, accelEdit, nicModelEdit *walk.LineEdit
 	var uefiCheck *walk.CheckBox
 	var useISOCheck *walk.CheckBox
+	var seedCheck *walk.CheckBox
+	var createDiskCheck *walk.CheckBox
 	var isoBrowseBtn *walk.PushButton
+	var seedBrowseBtn *walk.PushButton
 	var argsEdit, forwardsEdit, drivesEdit *walk.TextEdit
 	var okButton, cancelButton *walk.PushButton
 	accepted := false
@@ -136,15 +139,27 @@ func showVMDialog(owner walk.Form, current vm.VM) (vm.VM, bool) {
 			return vm.VM{}, fmt.Errorf("CPU count must be a number")
 		}
 		diskSizeGB := 0
-		if sizeText := strings.TrimSpace(diskSizeEdit.Text()); sizeText != "" {
-			diskSizeGB, err = strconv.Atoi(sizeText)
-			if err != nil {
-				return vm.VM{}, fmt.Errorf("disk size must be a number of GB")
+		if createDiskCheck.Checked() {
+			sizeText := strings.TrimSpace(diskSizeEdit.Text())
+			if sizeText == "" {
+				diskSizeGB = 20
+			} else {
+				diskSizeGB, err = strconv.Atoi(sizeText)
+				if err != nil {
+					return vm.VM{}, fmt.Errorf("disk size must be a number of GB")
+				}
+			}
+			if diskSizeGB <= 0 {
+				return vm.VM{}, fmt.Errorf("disk size must be greater than zero when generating a disk")
 			}
 		}
 		isoPath := ""
 		if useISOCheck.Checked() {
 			isoPath = strings.TrimSpace(isoEdit.Text())
+		}
+		seedISOPath := ""
+		if seedCheck.Checked() {
+			seedISOPath = strings.TrimSpace(seedEdit.Text())
 		}
 		var drives []vm.Drive
 		for _, line := range splitArgs(drivesEdit.Text()) {
@@ -174,6 +189,7 @@ func showVMDialog(owner walk.Form, current vm.VM) (vm.VM, bool) {
 			Name:        strings.TrimSpace(nameEdit.Text()),
 			QEMUPath:    current.QEMUPath,
 			ISOPath:     isoPath,
+			SeedISOPath: seedISOPath,
 			DiskPath:    strings.TrimSpace(diskEdit.Text()),
 			DiskSizeGB:  diskSizeGB,
 			MemoryMB:    memory,
@@ -232,6 +248,27 @@ func showVMDialog(owner walk.Form, current vm.VM) (vm.VM, bool) {
 							}},
 						},
 					},
+					Label{Text: "Cloud-init / seed image"},
+					CheckBox{
+						AssignTo: &seedCheck,
+						Text:     "Attach seed ISO (cloud-init cidata / Fedora ignition)",
+						Checked:  current.SeedISOPath != "",
+						OnClicked: func() {
+							enabled := seedCheck.Checked()
+							seedEdit.SetEnabled(enabled)
+							seedBrowseBtn.SetEnabled(enabled)
+						},
+					},
+					Label{Text: "Seed ISO (.iso)"},
+					Composite{
+						Layout: HBox{},
+						Children: []Widget{
+							LineEdit{AssignTo: &seedEdit, StretchFactor: 1},
+							PushButton{AssignTo: &seedBrowseBtn, Text: "Browse...", OnClicked: func() {
+								browseFile(dlg, "Select seed ISO image", "ISO images (*.iso)|*.iso|All files (*.*)|*.*", seedEdit)
+							}},
+						},
+					},
 					Label{Text: "Disk image (.img, .qcow2, .raw)"},
 					Composite{
 						Layout: HBox{},
@@ -242,9 +279,18 @@ func showVMDialog(owner walk.Form, current vm.VM) (vm.VM, bool) {
 							}},
 						},
 					},
+					Label{Text: "Generate disk"},
+					CheckBox{
+						AssignTo: &createDiskCheck,
+						Text:     "Create persistent qcow2 on first start",
+						Checked:  current.DiskSizeGB > 0 || (current.VMID == 0 && current.DiskPath == ""),
+						OnClicked: func() {
+							diskSizeEdit.SetEnabled(createDiskCheck.Checked())
+						},
+					},
 					Label{Text: "Storage size (GB)"},
 					LineEdit{AssignTo: &diskSizeEdit},
-					Label{Text: "Created as qcow2 on start if the disk file is missing. Leave Disk image empty to auto-create under the storage path.", ColumnSpan: 2},
+					Label{Text: "Load an existing .qcow2/.img/.raw above, or leave Disk image empty and enable Generate to auto-create a persistent qcow2 under the storage path.", ColumnSpan: 2},
 					Label{Text: "UEFI firmware"},
 					CheckBox{
 						AssignTo: &uefiCheck,
@@ -291,8 +337,21 @@ func showVMDialog(owner walk.Form, current vm.VM) (vm.VM, bool) {
 	_ = isoEdit.SetText(current.ISOPath)
 	isoEdit.SetEnabled(current.ISOPath != "")
 	isoBrowseBtn.SetEnabled(current.ISOPath != "")
+	_ = seedEdit.SetText(current.SeedISOPath)
+	seedEdit.SetEnabled(current.SeedISOPath != "")
+	seedBrowseBtn.SetEnabled(current.SeedISOPath != "")
 	_ = diskEdit.SetText(current.DiskPath)
-	_ = diskSizeEdit.SetText(strconv.Itoa(current.DiskSizeGB))
+	generateDisk := current.DiskSizeGB > 0 || (current.VMID == 0 && current.DiskPath == "")
+	if generateDisk {
+		size := current.DiskSizeGB
+		if size <= 0 {
+			size = 20
+		}
+		_ = diskSizeEdit.SetText(strconv.Itoa(size))
+	} else {
+		_ = diskSizeEdit.SetText(strconv.Itoa(current.DiskSizeGB))
+	}
+	diskSizeEdit.SetEnabled(generateDisk)
 	_ = machineEdit.SetText(current.Machine)
 	_ = cpuEdit.SetText(current.CPUModel)
 	_ = accelEdit.SetText(current.Accel)
