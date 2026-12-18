@@ -7,7 +7,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/marcuwynu23/qemu-manager/internal/app"
 	"github.com/marcuwynu23/qemu-manager/internal/config"
@@ -15,7 +14,6 @@ import (
 	"github.com/tailscale/walk"
 	. "github.com/tailscale/walk/declarative"
 	"github.com/tailscale/win"
-	"golang.org/x/sys/windows"
 )
 
 type vmListModel struct {
@@ -88,15 +86,6 @@ func windowText(hwnd win.HWND) string {
 	return win.UTF16PtrToString(&buf[0])[:n]
 }
 
-func windowClass(hwnd win.HWND) string {
-	buf := make([]uint16, 128)
-	n, _ := win.GetClassName(hwnd, &buf[0], len(buf))
-	if n < 0 {
-		n = 0
-	}
-	return win.UTF16PtrToString(&buf[0])[:n]
-}
-
 func browseFile(owner walk.Form, title, filter string, edit *walk.LineEdit) {
 	dlg := &walk.FileDialog{Title: title, Filter: filter, FilePath: edit.Text()}
 	accepted, err := dlg.ShowOpen(owner)
@@ -118,145 +107,6 @@ func browseFolder(owner walk.Form, title string, edit *walk.LineEdit) {
 	}
 	if accepted {
 		_ = edit.SetText(dlg.FilePath)
-	}
-}
-
-var (
-	darkPanelBrush  = mustSolidBrush(walk.RGB(0x20, 0x20, 0x20))
-	darkEditColor   = walk.RGB(0x2D, 0x2D, 0x2D)
-	darkEditBrush   = mustSolidBrush(darkEditColor)
-	darkButtonBrush = mustSolidBrush(walk.RGB(0x33, 0x33, 0x33))
-	darkTextColor   = walk.RGB(0xF2, 0xF2, 0xF2)
-)
-
-// darkListStyler delegates heights to the default styler but darkens
-// normal (non-selected) items, whose stock colors are white on black.
-type darkListStyler struct {
-	base walk.ListItemStyler
-}
-
-func (s darkListStyler) ItemHeightDependsOnWidth() bool { return s.base.ItemHeightDependsOnWidth() }
-func (s darkListStyler) DefaultItemHeight() int         { return s.base.DefaultItemHeight() }
-func (s darkListStyler) ItemHeight(index int, width int) int {
-	return s.base.ItemHeight(index, width)
-}
-func (s darkListStyler) StyleItem(style *walk.ListItemStyle) {
-	s.base.StyleItem(style)
-	if style.BackgroundColor == walk.RGB(0xFF, 0xFF, 0xFF) {
-		style.BackgroundColor = darkEditColor
-		style.TextColor = darkTextColor
-	}
-}
-
-func mustSolidBrush(color walk.Color) *walk.SolidColorBrush {
-	brush, err := walk.NewSolidColorBrush(color)
-	if err != nil {
-		panic(err)
-	}
-	return brush
-}
-
-// allowDarkModeForWindow enables the undocumented Windows dark mode
-// for a top-level window so themed controls (button borders, tab
-// headers) render dark instead of light. The function is export
-// ordinal 133 in uxtheme.dll and resolved via GetProcAddress with
-// MAKEINTRESOURCE(133). Best-effort: silently does nothing when the
-// entry point is unavailable.
-func allowDarkModeForWindow(hwnd win.HWND) {
-	module, err := windows.LoadLibrary("uxtheme.dll")
-	if err != nil {
-		return
-	}
-	getProcAddress := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetProcAddress")
-	addr, _, _ := getProcAddress.Call(uintptr(module), 133) // MAKEINTRESOURCE(133)
-	if addr == 0 {
-		return
-	}
-	r1, _, _ := syscall.Syscall(addr, 1, uintptr(hwnd), 0, 0)
-	_ = r1
-}
-
-// applyDarkTheme switches a form and all its descendant controls to a
-// dark palette: immersive dark title bar, the Explorer dark visual
-// theme on every child window, dark backgrounds, and light text.
-func applyDarkTheme(form walk.Form) {
-	allowDarkModeForWindow(form.Handle())
-	_ = form.SetSupportsDarkMode()
-	form.SetBackground(darkPanelBrush)
-	var visit func(list *walk.WidgetList)
-	visit = func(list *walk.WidgetList) {
-		if list == nil {
-			return
-		}
-		for i := 0; i < list.Len(); i++ {
-			widget := list.At(i)
-			switch w := widget.(type) {
-			case *walk.Label:
-				w.SetTextColor(darkTextColor)
-			case *walk.LineEdit:
-				w.SetTextColor(darkTextColor)
-				w.SetBackground(darkEditBrush)
-			case *walk.TextEdit:
-				w.SetTextColor(darkTextColor)
-				w.SetBackground(darkEditBrush)
-			case *walk.ListBox:
-				w.SetBackground(darkEditBrush)
-				if base := w.ItemStyler(); base != nil {
-					w.SetItemStyler(darkListStyler{base: base})
-				}
-				w.Invalidate()
-			case *walk.PushButton:
-				w.SetBackground(darkButtonBrush)
-				w.Invalidate()
-			case *walk.CheckBox:
-				w.SetBackground(darkPanelBrush)
-				w.Invalidate()
-			case *walk.TabPage:
-				w.SetBackground(darkPanelBrush)
-			}
-			if container, ok := widget.(walk.Container); ok {
-				visit(container.Children())
-			}
-			if tw, ok := widget.(*walk.TabWidget); ok {
-				for j := 0; j < tw.Pages().Len(); j++ {
-					page := tw.Pages().At(j)
-					page.SetBackground(darkPanelBrush)
-					visit(page.Children())
-				}
-			}
-		}
-	}
-	visit(form.Children())
-	theme := syscall.StringToUTF16Ptr("DarkMode_Explorer")
-	var applyToChildren func(hwnd win.HWND)
-	applyToChildren = func(hwnd win.HWND) {
-		for child := win.GetWindow(hwnd, win.GW_CHILD); child != 0; child = win.GetWindow(child, win.GW_HWNDNEXT) {
-			_ = win.SetWindowTheme(child, theme, nil)
-			removeControlBorder(child)
-			applyToChildren(child)
-		}
-	}
-	applyToChildren(form.Handle())
-}
-
-// removeControlBorder strips the light themed border from buttons
-// (via BS_FLAT) and edit/list controls (via WS_BORDER removal) so
-// dark surfaces meet the panel without a bright outline.
-func removeControlBorder(hwnd win.HWND) {
-	cls := windowClass(hwnd)
-	style := win.GetWindowLong(hwnd, win.GWL_STYLE)
-	var newStyle int32
-	switch {
-	case strings.EqualFold(cls, "Button"):
-		newStyle = style | win.BS_FLAT
-	case strings.EqualFold(cls, "ListBox"), strings.Contains(strings.ToLower(cls), "edit"):
-		newStyle = style &^ win.WS_BORDER
-	default:
-		return
-	}
-	if newStyle != style {
-		win.SetWindowLong(hwnd, win.GWL_STYLE, newStyle)
-		win.SetWindowPos(hwnd, 0, 0, 0, 0, 0, win.SWP_NOMOVE|win.SWP_NOSIZE|win.SWP_NOZORDER|win.SWP_FRAMECHANGED)
 	}
 }
 
@@ -436,7 +286,6 @@ func showVMDialog(owner walk.Form, current vm.VM) (vm.VM, bool) {
 		return current, false
 	}
 	assignMissingControlIDs(dlg)
-	applyDarkTheme(dlg)
 
 	_ = nameEdit.SetText(current.Name)
 	_ = isoEdit.SetText(current.ISOPath)
@@ -737,7 +586,6 @@ func main() {
 		return
 	}
 	assignMissingControlIDs(mw)
-	applyDarkTheme(mw)
 	// Walk always creates a menu toolbar; hide the empty strip so it
 	// does not overlay the tab headers. There is no menu bar.
 	if tb := mw.ToolBar(); tb != nil {
