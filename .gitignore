@@ -12,3 +12,4 @@ storage/templates/*
 !storage/templates/.gitkeep
 backups/*
 !backups/.gitkeep
+*.qcow2
